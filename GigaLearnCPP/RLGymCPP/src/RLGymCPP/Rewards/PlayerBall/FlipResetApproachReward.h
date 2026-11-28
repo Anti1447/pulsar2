@@ -29,6 +29,9 @@ namespace RLGC {
 		constexpr static float HANDBRAKE_MULT = 1.25f;
 		struct PS { int sinceTouch = 1000; float latch = 0.f; bool armed = false; float age = 0.f; bool flew = false; };
 		std::vector<PS> ps;
+		// Chain mode (2026-11-28, Pulsar3): a wall carry also arms the stage, and the per-step terms pay while the ball is still rising.
+		bool wallStage;
+		FlipResetApproachReward(bool wallStage = false) : wallStage(wallStage) {}
 
 		virtual void Reset(const GameState& initialState) override { ps.assign(initialState.players.size(), PS()); }
 
@@ -39,7 +42,8 @@ namespace RLGC {
 			if (player.ballTouchedStep) s.sinceTouch = 0; else if (s.sinceTouch < 1000) s.sinceTouch++;
 
 			// latch: remember the last ground-control-toward-wall step for LATCH_SEC
-			if (FlipResetGeo::SetupQualifies(player, state, s.sinceTouch)) s.latch = LATCH_SEC;
+			if (FlipResetGeo::SetupQualifies(player, state, FlipResetGeo::RefSteps(s.sinceTouch, dt))
+				|| (wallStage && FlipResetGeo::WallCarryQualifies(player, state))) s.latch = LATCH_SEC;
 			else s.latch = RS_MAX(0.f, s.latch - dt);
 
 			bool oppTouch = false;
@@ -96,7 +100,7 @@ namespace RLGC {
 			}
 
 			// PER-STEP (past apex only)
-			if (state.ball.vel.z > APEX_VZ_MAX)
+			if (!wallStage && state.ball.vel.z > APEX_VZ_MAX)
 				return 0.f;
 			float r = 0.f;
 			Vec P = FlipResetGeo::InterceptPoint(state.ball.pos, state.ball.vel);
@@ -106,12 +110,12 @@ namespace RLGC {
 			}
 			float prox = RS_CLAMP((800.f - d) / 600.f, 0.f, 1.f);
 			if (prox > 0.f) {
-				r += TERM_STEP_MAX * RS_CLAMP(under, 0.f, 1.f) * prox * hbMult;
+				r += TERM_STEP_MAX * FlipResetGeo::StepFrac(dt) * RS_CLAMP(under, 0.f, 1.f) * prox * hbMult;
 				Vec rel = player.vel - state.ball.vel;
 				float relH = sqrtf(rel.x * rel.x + rel.y * rel.y);
 				float hMatch = 1.f - RS_CLAMP(relH / 600.f, 0.f, 1.f);
 				float vMatch = FlipResetGeo::Triangle(rel.z, 0.f, 200.f, 500.f);
-				r += TERM_STEP_MAX * hMatch * vMatch * prox * hbMult;
+				r += TERM_STEP_MAX * FlipResetGeo::StepFrac(dt) * hMatch * vMatch * prox * hbMult;
 			}
 			return r;
 		}

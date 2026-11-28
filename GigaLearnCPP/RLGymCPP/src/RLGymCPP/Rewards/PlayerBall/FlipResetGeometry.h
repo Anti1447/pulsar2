@@ -64,6 +64,16 @@ namespace RLGC {
 			return WallClosingFrac(p.team, s.ball.pos, s.ball.vel) > 0.f;
 		}
 
+		// Per-step amounts and step counts of the setup / approach rewards were set at 15 Hz (tickSkip 8). StepFrac converts them to the running step rate
+		// (1.0 at 15 Hz, 0.5 at 30 Hz), so the pay per SECOND and the time windows stay the same.
+		constexpr float REF_STEP_DT = 8.f / 120.f;
+		inline float StepFrac(float dt) { return dt / REF_STEP_DT; }
+		inline int RefSteps(int steps, float dt) { return (int)ceilf(steps * StepFrac(dt) - 1e-3f); }
+
+		// --- wall carry (chain mode, 2026-11-28): the car drives on a wall beside a ball that is rising up it ---
+		constexpr float CARRY_CAR_BALL_DIST = 450.f, CARRY_BALL_WALL_DIST = 350.f, CARRY_FULL_VZ = 600.f;
+		bool WallCarryQualifies(const Player& p, const GameState& s);
+
 		// 0..1: the car moves with the ball, vector relative speed <= 200 full, 0 at >= 600; 0 when the ball is faster than 2300.
 		inline float SpeedMatchFrac(const Player& p, const Vec& ballVel) {
 			if (ballVel.Length() > MAX_BALL_SPEED) return 0.f;
@@ -85,6 +95,13 @@ namespace RLGC {
 		inline bool LaunchGeometry(const Player& p, const Vec& ballPos) {
 			return p.isOnGround && p.pos.z >= CAR_WALL_MIN_Z && ballPos.z >= BALL_WALL_MIN_Z
 				&& NearWall(p.team, p.pos, CAR_WALL_DIST) && NearWall(p.team, ballPos, BALL_WALL_DIST);
+		}
+
+		inline bool WallCarryQualifies(const Player& p, const GameState& s) {
+			if (p.isDemoed || !p.isOnGround || p.pos.z < CAR_WALL_MIN_Z || s.ball.pos.z < BALL_WALL_MIN_Z) return false;
+			if (s.ball.vel.z <= 0.f || s.ball.vel.Length() > MAX_BALL_SPEED) return false;
+			if ((s.ball.pos - p.pos).Length() > CARRY_CAR_BALL_DIST) return false;
+			return NearWall(p.team, p.pos, CAR_WALL_DIST) && NearWall(p.team, s.ball.pos, CARRY_BALL_WALL_DIST);
 		}
 
 		// Ball after the launch: state.ballPred if present, else a drag-free ballistic path with no bounces (ticks apart).

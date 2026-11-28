@@ -44,6 +44,8 @@
 #include <RLGymCPP/Rewards/PlayerBall/FlipResetTouchReward.h>
 #include <RLGymCPP/Rewards/PlayerBall/FlipResetAirTouchReward.h>
 #include <RLGymCPP/Telemetry/FlipResetTelemetry.h>
+#include <RLGymCPP/Rewards/PlayerBall/FlipResetQualityReward.h>
+#include <RLGymCPP/Rewards/PlayerBall/GoalwardAirTouchReward.h>
 #include <RLGymCPP/Rewards/FlickRewards.h>
 #include <RLGymCPP/Rewards/SupersonicReward.h>
 #include <array>
@@ -60,6 +62,7 @@
 #include <RLGymCPP/StateSetters/BallNearCarState.h>
 #include <RLGymCPP/StateSetters/AirDrillState.h>
 #include <RLGymCPP/StateSetters/AirPlayState.h>
+#include <RLGymCPP/StateSetters/WallSetupState.h>
 #include <RLGymCPP/StateSetters/NearGoalState.h>
 #include <RLGymCPP/StateSetters/CombinedState.h>
 #include <RLGymCPP/ActionParsers/DefaultAction.h>
@@ -212,8 +215,13 @@ static float TEAM_SPIRIT = 0.3f;
 // UnifiedAirDribble, FlipReset family or flat WavedashReward; KickoffRace removed 2026-11-25; AerialTouch 120 / AirIntercept 75 at the scaffold weights; RolvWavedash 5; GoalSpeed 75; Goal
 // exactly +-150 zero-sum (GoalReward(), no -0.85 concede discount). Classes are the repo's current ones (e.g. BallProximityPotential is the spacing-aware version).
 // stepScale (0.5 at tickSkip 4) multiplies the per-step terms so their cost per second matches tickSkip 8.
+// 2026-11-28 FLIP RESET CHAIN (user-directed; docs/reward_scenarios/FlipResetChain_2026-11-28.md). OFF until the bot is better in the air (user): it adds
+// the four chain rewards below to the Pulsar3 stack and the WallSetupState reset slice (0.125 of resets, taken evenly from the four non-kickoff slices).
+// Goal stays 150. Revert after enabling: set to false.
+constexpr bool g_Pulsar3FlipChain = false;
+
 std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
-	return {
+	std::vector<WeightedReward> rewards = {
 		{ new BallToGoalPotentialReward(gamma), 75.f },
 		{ new ZeroSumReward(new TouchAccelReward(), TEAM_SPIRIT), 10.f },
 		{ new ZeroSumReward(new DemoReward(), TEAM_SPIRIT), 50.f }, /* 2026-11-27 user-directed: 37.5 -> 50 */
@@ -241,6 +249,14 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 		{ new ZeroSumReward(new GoalSpeedReward(), TEAM_SPIRIT), 75.f },
 		{ new GoalReward(), 150 }
 	};
+	if (g_Pulsar3FlipChain) {
+		// The two shaping terms convert their per-step amounts with the step time themselves: no stepScale.
+		rewards.push_back({ new ZeroSumReward(new FlipResetSetupReward(true), TEAM_SPIRIT), 15.f });
+		rewards.push_back({ new ZeroSumReward(new FlipResetApproachReward(true), TEAM_SPIRIT), 30.f });
+		rewards.push_back({ new ZeroSumReward(new FlipResetQualityReward(), TEAM_SPIRIT), 60.f });
+		rewards.push_back({ new ZeroSumReward(new GoalwardAirTouchReward(), TEAM_SPIRIT), 30.f });
+	}
+	return rewards;
 }
 
 // stepScale (Pulsar3, 2026-11-23): multiplies the PER-STEP terms (TimeCost, TeamPressure, Offside, TooFar, TeammateSpacing) so their per-SECOND cost stays that of the
@@ -776,7 +792,8 @@ static EnvCreateResult MakeEnv(int playersPerTeam, bool practiceArena, int orang
 	// 2026-11-27 (user-directed): Pulsar3 only, KickoffState 0.20 -> 0.25 of all resets, the other four slices 0.20 -> 0.1875 each. Other lineages keep
 	// five equal slices. Revert: set kickoffShare to 0.20f.
 	const float kickoffShare = g_Pulsar3 ? 0.25f : 0.20f;
-	const float otherShare = (1.f - kickoffShare) / 4.f;
+	const float wallShare = (g_Pulsar3 && g_Pulsar3FlipChain) ? 0.125f : 0.f;
+	const float otherShare = (1.f - kickoffShare - wallShare) / 4.f;
 	result.stateSetter = new CombinedState({
 		// Ground touch bootstrap - the proven anti-freeze state
 		// 2026-11-11: Weight decreased 0.30 -> 0.25 (user-directed) to make room for AirPlayState (0.15 -> 0.20).
@@ -805,6 +822,8 @@ static EnvCreateResult MakeEnv(int playersPerTeam, bool practiceArena, int orang
 		// Sole source of chaotic/defensive/air-recovery states (bounds widened to corners/goal lines)
 		// 2026-11-13 (user-directed): DemoLaneState removed from the mix (header/test kept); its 0.10 went to RandomState 0.10 -> 0.20. BallNearCar stays 0.20.
 		{ new RandomState(true, true, false), otherShare },
+		// 2026-11-28: wall carry / wall pop / under-the-ball starts (weight 0 unless g_Pulsar3FlipChain)
+		{ new WallSetupState(), wallShare },
 	});
 	result.terminalConditions = terminalConditions;
 

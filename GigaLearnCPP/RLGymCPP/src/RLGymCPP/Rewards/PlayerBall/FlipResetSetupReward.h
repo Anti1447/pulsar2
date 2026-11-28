@@ -23,8 +23,13 @@ namespace RLGC {
 		constexpr static float BUCKET_REFILL_PER_SEC = 0.1f;
 		constexpr static float LAUNCH_MAX = 1.0f;
 		constexpr static float LATCH_SEC = 2.0f;
-		struct PS { int sinceTouch = 1000; float bucket = BUCKET_MAX; float latch = 0.f; };
+		constexpr static float CARRY_STEP_MAX = 0.05f;
+		struct PS { int sinceTouch = 1000; float bucket = BUCKET_MAX; float latch = 0.f; float carryBucket = BUCKET_MAX; bool launched = false; };
 		std::vector<PS> ps;
+		// Chain mode (2026-11-28, Pulsar3): also pays the WALL CARRY (car on the wall beside a rising ball, own bucket), arms the launch latch from it,
+		// and limits the launch to once until the car is back on the floor.
+		bool wallStage;
+		FlipResetSetupReward(bool wallStage = false) : wallStage(wallStage) {}
 
 		virtual void Reset(const GameState& initialState) override { ps.assign(initialState.players.size(), PS()); }
 
@@ -34,17 +39,31 @@ namespace RLGC {
 			s.bucket = RS_MIN(BUCKET_MAX, s.bucket + StepDt(state) * BUCKET_REFILL_PER_SEC);
 			if (player.ballTouchedStep) s.sinceTouch = 0; else if (s.sinceTouch < 1000) s.sinceTouch++;
 
-			const bool qualifies = FlipResetGeo::SetupQualifies(player, state, s.sinceTouch);
-			if (qualifies) s.latch = LATCH_SEC; else s.latch = RS_MAX(0.f, s.latch - StepDt(state));
+			const float dt = StepDt(state), frac = FlipResetGeo::StepFrac(dt);
+			if (player.isOnGround && player.pos.z < 50.f) s.launched = false;
+			s.carryBucket = RS_MIN(BUCKET_MAX, s.carryBucket + dt * BUCKET_REFILL_PER_SEC);
+			const bool qualifies = FlipResetGeo::SetupQualifies(player, state, FlipResetGeo::RefSteps(s.sinceTouch, dt));
+			if (qualifies) s.latch = LATCH_SEC; else s.latch = RS_MAX(0.f, s.latch - dt);
 
 			// LAUNCH: the ball rolled up the wall and this car, on the wall, hits it
-			if (!qualifies && player.ballTouchedStep && s.latch > 0.f && FlipResetGeo::LaunchGeometry(player, state.ball.pos)) {
+			if (!qualifies && player.ballTouchedStep && s.latch > 0.f && !(wallStage && s.launched)
+				&& FlipResetGeo::LaunchGeometry(player, state.ball.pos)) {
 				s.latch = 0.f;
+				s.launched = true;
 				return LAUNCH_MAX * FlipResetGeo::LaunchDirFrac(player.team, state) * FlipResetGeo::BoostFactor(player.boost);
+			}
+			if (wallStage && FlipResetGeo::WallCarryQualifies(player, state)) {
+				s.latch = LATCH_SEC;
+				float raw = CARRY_STEP_MAX * frac * RS_CLAMP(state.ball.vel.z / FlipResetGeo::CARRY_FULL_VZ, 0.f, 1.f)
+					* FlipResetGeo::BoostFactor(player.boost)
+					* (1.f + FlipResetGeo::MATCH_BONUS * FlipResetGeo::SpeedMatchFrac(player, state.ball.vel));
+				float pay = RS_MIN(raw, s.carryBucket);
+				s.carryBucket -= pay;
+				return pay;
 			}
 			if (!qualifies)
 				return 0.f;
-			float raw = SETUP_STEP_MAX * FlipResetGeo::WallClosingFrac(player.team, state.ball.pos, state.ball.vel)
+			float raw = SETUP_STEP_MAX * frac * FlipResetGeo::WallClosingFrac(player.team, state.ball.pos, state.ball.vel)
 				* FlipResetGeo::BoostFactor(player.boost)
 				* (1.f + FlipResetGeo::MATCH_BONUS * FlipResetGeo::SpeedMatchFrac(player, state.ball.vel));
 			float pay = RS_MIN(raw, s.bucket);
