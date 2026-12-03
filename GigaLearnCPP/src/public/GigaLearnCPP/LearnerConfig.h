@@ -59,6 +59,8 @@ namespace GGL {
 		GALACTUS_V2,  // path = folder with SHARED_HEAD.lt + POLICY.lt
 		CHRONOS_V2,   // path = folder with SHARED_HEAD.lt + POLICY.lt
 		DICE,         // path = folder with SHARED_HEAD.lt + POLICY.lt (V1XT1/Dice-BotPackV5; 1v1 and 2v2 arenas only)
+		RIPPLE,       // path = the TorchScript file made by tools/convert_ripple.py (Rolv's Ripple v1.1, CC BY-NC-SA 4.0); needs tickSkip 4, answers with raw controls
+		FURY,         // path = folder with SHARED_HEAD.lt + POLICY.lt (HappyBavarian07/FuryBotpack, MIT); answers with raw controls, wrapped like the other 8-tick bots
 		PULSAR2,      // path = a packaged Pulsar2 release's checkpoint folder (SHARED_HEAD.lt + POLICY.lt), 6.x architecture and obs (278)
 	};
 	struct ExternalBotSpec {
@@ -66,6 +68,11 @@ namespace GGL {
 		std::string path;
 		// false = loaded (so its panels and the gauntlet still run) but never picked to serve a training iteration.
 		bool trainServe = true;
+		// Retired from training in some game modes only (user rule 2026-12-02: a bot holding 75% in a mode for 1B steps stops serving THAT mode;
+		// docs/BOT_RETIREMENT.md). Bit n set = arenas with n players per team are not served by this bot. It stays loaded and in the gauntlet.
+		int retiredTeamSizeMask = 0;
+		// Relative chance of being the bot picked on a serve iteration (all 1 = the uniform pick). serveFrac, the total, does not change.
+		float serveWeight = 1.f;
 	};
 	struct ExternalOpponentConfig {
 		std::vector<ExternalBotSpec> bots = {};
@@ -96,11 +103,19 @@ namespace GGL {
 		int gamesPerBot = 96;       // 1v1 kickoff games per bot, half on each side (>= 2); the +-95% band at 96 games is about 10 points
 		unsigned seed = 20261105;   // Same seed for every run and bot = the same kickoff layouts, so only the policy moves the series
 		float maxGameTime = 60.f;   // A game still running after this many seconds is a draw (10 s without a touch is a draw too)
+		float maxGameTimeTeam = 120.f; // Same, for the 2v2 and 3v3 games (user, 2026-12-02: 60 -> 120 s). Applies to the kickoff and the random-start series
 		RLGC::EnvCreateFn envCreateFn = nullptr; // 1v1 arenas with the TRAINER's obs builder and action parser (ExampleMain: MakeEnv(1, ...))
 		// Extra team sizes to play (2026-11-16, user-directed): 2v2 and 3v3 games (our whole team vs the bot's whole team) beside 1v1,
 		// gamesPerBot each. A bot whose MaxTeamSize() is smaller (Dice: 2) skips the sizes it cannot play. Needs teamEnvCreateFn.
 		std::vector<int> extraTeamSizes = {};
 		std::function<RLGC::EnvCreateFn(int teamSize)> teamEnvCreateFn = nullptr; // arenas of teamSize v teamSize (ExampleMain: MakeEnv(teamSize, ...))
+		// SEEDED RANDOM STARTS (user, 2026-12-02): a second, separate series. Same bots and modes, but every game starts from a seeded random layout (ball, cars on the
+		// ground or in the air, speeds, boost) instead of a kickoff, laid out in mirrored pairs (SeededPairState.h). 0 = off. Reported as GauntletRandom/*, logged to
+		// GAUNTLET_RANDOM_LOG.jsonl; the kickoff series, its log and everything reading it are untouched.
+		int randomEveryIterations = 0;
+		int randomGamesPerBot = 96;       // per mode, per bot (even; pairs)
+		unsigned randomSeed = 20261203;
+		bool randomStarts = false;        // internal: set on the copy that builds the random-start arenas
 	};
 
 	// EXPLOITER RUN (ported from RLGymBot_v3, docs/EXPLOITERS.md): this process trains only against frozen opponents

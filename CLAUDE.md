@@ -417,6 +417,11 @@ Kickoff 0.10 / Random 0.25) is fixed and non-adaptive, which is what C1 asks for
 
 ## Reward testing and the change log
 
+**Rule (user, 2026-11-28): the goal reward weight always stays 150** (`GoalReward()` in `BuildRewardsPulsar3` and
+`BuildRewards`). Reward weight changes never alter it; to change how much goals matter, change the other weights.
+Change it only if the user explicitly asks to override this rule. (Goal-only setups such as GCO and exploiters use their
+own unit weights and are not covered.)
+
 A reward is not enabled until it has passed both of these (skills in `.claude/skills/`):
 1. **`reward-scenario-test`** - a hand trace of the real `GetReward()` over a scenario ladder plus a mandatory
    farming probe, ending in a pre-registration block (health metric and range, panel, behavior to confirm in the

@@ -80,3 +80,7 @@ against older selves in that matchup averaged over both sides, not how often the
 reference battery (`Ref/*`) and the gauntlet are unchanged.
 
 Live from the restart at 6,620,738,832 steps (2026-11-27 01:01); first segment reported Rating/1v2, 1v3, 2v3.
+
+## 2026-11-28: switched off (user)
+From 15.182B the marker is moved to `build/UNEVEN_ARENAS.disabled-20261129`: no uneven training, bot serving or uneven ratings.
+The code stays. To re-enable, move the file back to `build/checkpoints_pulsar3/UNEVEN_ARENAS` and restart.

@@ -11,6 +11,8 @@
 //            const std::vector<uint8_t>& prevArenaTerminals, std::vector<int>& outActionIdx);
 // (GGL::ExternalOpponent already fits).
 #include <RLGymCPP/EnvSet/EnvSet.h>
+#include "RawControls.h"
+#include <type_traits>
 
 #include <algorithm>
 #include <functional>
@@ -92,6 +94,11 @@ namespace GGL {
 			std::vector<int> ext(numPlayers, 0);
 			A.Act(env.state.gameStates, isA, prevTerminals, ext);
 			B.Act(env.state.gameStates, isB, prevTerminals, ext);
+			ClearRawActions(env);
+			if constexpr (std::is_base_of_v<ExternalOpponent, CtrlA>)
+				ApplyRawActions(env, A, isA);
+			if constexpr (std::is_base_of_v<ExternalOpponent, CtrlB>)
+				ApplyRawActions(env, B, isB);
 			IList actions(ext.begin(), ext.end());
 			env.StepSecondHalf(actions, false);
 			if (mc.onStep)

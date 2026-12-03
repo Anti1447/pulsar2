@@ -41,6 +41,12 @@ GGL::PPOLearner::PPOLearner(int obsSize, int numActions, PPOLearnerConfig _confi
 		gcConfig.numInputs = models["critic_trunk"] ? models["critic"]->config.numInputs : obsSize;
 		gcConfig.numOutputs = 1;
 		models.Add(new Model("goal_critic", gcConfig, device));
+
+		if (config.goalCriticShort.enabled) { // watch-only, see PPOLearnerConfig::goalCriticShort
+			ModelConfig shortConfig = gcConfig;
+			shortConfig.layerSizes = config.goalCriticShort.layerSizes;
+			models.Add(new Model("goal_critic_short", shortConfig, device));
+		}
 	}
 
 	// HEADROOM composition critic: twin V-dagger heads reading the SHARED TRUNK
@@ -462,6 +468,12 @@ torch::Tensor GGL::PPOLearner::InferGoalCritic(torch::Tensor obs) {
 	return models["goal_critic"]->Forward(obs, config.useHalfPrecision).flatten();
 }
 
+torch::Tensor GGL::PPOLearner::InferGoalCriticShort(torch::Tensor obs) {
+	if (models["critic_trunk"])
+		obs = ValueTrunk(obs, config.useHalfPrecision);
+	return models["goal_critic_short"]->Forward(obs.detach(), config.useHalfPrecision).flatten();
+}
+
 torch::Tensor ComputeEntropy(torch::Tensor probs, torch::Tensor actionMasks, bool maskEntropy) {
 	// Compute log probs and entropy
 	auto entropy = -(probs.log() * probs).sum(-1);
@@ -518,6 +530,7 @@ void GGL::PPOLearner::Learn(ExperienceBuffer& experience, Report& report, bool i
 		avgRelEntropyLoss,
 		avgCriticLoss,
 		avgGoalCriticLoss,
+		avgGoalCriticShortLoss,
 		avgGuidingLoss,
 		avgRatio,
 		avgClip,
@@ -532,7 +545,7 @@ void GGL::PPOLearner::Learn(ExperienceBuffer& experience, Report& report, bool i
 		avgArchLive;
 
 	// BF16 LEARNING (config.bf16Learn, docs/ledger/H-021.md). Only the large dense bodies; reach, geo and the side heads stay fp32.
-	for (const char* n : { "shared_head", "policy", "critic_trunk", "critic", "goal_critic", "vdag1", "vdag2" })
+	for (const char* n : { "shared_head", "policy", "critic_trunk", "critic", "goal_critic", "goal_critic_short", "vdag1", "vdag2" })
 		if (models[n])
 			models[n]->learnBf16 = config.bf16Learn;
 	static bool bf16Logged = false;
@@ -544,6 +557,7 @@ void GGL::PPOLearner::Learn(ExperienceBuffer& experience, Report& report, bool i
 	// Save parameters first
 	auto policyBefore = models["policy"]->CopyParams();
 	auto criticBefore = models["critic"]->CopyParams();
+	auto goalShortBefore = models["goal_critic_short"] ? models["goal_critic_short"]->CopyParams() : torch::Tensor();
 	// V-dagger: the direct "are these weights actually moving?" signal. Frozen at lr=0 this
 	// read exactly 0 for the life of the run, which nothing would have revealed.
 	auto vdagBefore = models["vdag1"] ? models["vdag1"]->CopyParams() : torch::Tensor();
@@ -634,6 +648,7 @@ void GGL::PPOLearner::Learn(ExperienceBuffer& experience, Report& report, bool i
 			auto batchActionMasks = batch.actionMasks;
 			auto batchTargetValues = batch.targetValues;
 			auto batchGoalTargetValues = batch.goalTargetValues; // undefined unless goalCritic.enabled
+			auto batchGoalShortTargetValues = batch.goalShortTargetValues; // undefined unless the watch-only short goal critic is on
 			auto batchPracticeMask = batch.practiceMask; // undefined unless steering enabled
 			auto batchAdvantages = batch.advantages;
 
@@ -821,6 +836,17 @@ void GGL::PPOLearner::Learn(ExperienceBuffer& experience, Report& report, bool i
 						: InferGoalCritic(obs)).view_as(goalTargets);
 					goalCriticLoss = fnMaskedMSE(goalVals, goalTargets) * batchSizeRatio;
 					avgGoalCriticLoss += goalCriticLoss.detach().cpu().item<float>();
+				}
+
+				// Watch-only short-horizon goal critic: its input is detached, so this loss trains its own head and nothing else
+				torch::Tensor goalCriticShortLoss;
+				if (batchGoalShortTargetValues.defined() && models["goal_critic_short"]) {
+					auto shortTargets = batchGoalShortTargetValues.slice(0, start, stop).to(device, true, true);
+					auto shortVals = (models["critic_trunk"]
+						? models["goal_critic_short"]->Forward(fnValueTrunk().detach(), false).flatten()
+						: InferGoalCriticShort(obs)).view_as(shortTargets);
+					goalCriticShortLoss = fnMaskedMSE(shortVals, shortTargets) * batchSizeRatio;
+					avgGoalCriticShortLoss += goalCriticShortLoss.detach().cpu().item<float>();
 				}
 
 				// HEADROOM twin V-dagger: expectile regression vs one-iteration-frozen TD
@@ -1107,6 +1133,8 @@ void GGL::PPOLearner::Learn(ExperienceBuffer& experience, Report& report, bool i
 					totalLoss = totalLoss.defined() ? totalLoss + criticLoss : criticLoss;
 				if (goalCriticLoss.defined())
 					totalLoss = totalLoss.defined() ? totalLoss + goalCriticLoss : goalCriticLoss;
+				if (goalCriticShortLoss.defined())
+					totalLoss = totalLoss.defined() ? totalLoss + goalCriticShortLoss : goalCriticShortLoss;
 				if (reachLoss.defined())
 					totalLoss = totalLoss.defined() ? totalLoss + reachLoss : reachLoss;
 				if (carStateLoss.defined())
@@ -1194,6 +1222,9 @@ void GGL::PPOLearner::Learn(ExperienceBuffer& experience, Report& report, bool i
 
 			if (models["goal_critic"])
 				nn::utils::clip_grad_norm_(models["goal_critic"]->parameters(), 0.5f);
+
+			if (models["goal_critic_short"])
+				nn::utils::clip_grad_norm_(models["goal_critic_short"]->parameters(), 0.5f);
 
 			// V-dagger twins clip at the same 0.5 as every other head. They were absent from
 			// this list, which was harmless only because their LR was 0 - the moment the LR is
@@ -1340,6 +1371,8 @@ void GGL::PPOLearner::Learn(ExperienceBuffer& experience, Report& report, bool i
 		report["Critic Loss"] = avgCriticLoss.Get();
 		if (avgGoalCriticLoss.count > 0)
 			report["GoalCritic/Loss"] = avgGoalCriticLoss.Get();
+		if (avgGoalCriticShortLoss.count > 0)
+			report["GoalCriticShort/Loss"] = avgGoalCriticShortLoss.Get();
 
 		if (config.useGuidingPolicy)
 			report["Guiding Loss"] = avgGuidingLoss.Get();
@@ -1347,6 +1380,8 @@ void GGL::PPOLearner::Learn(ExperienceBuffer& experience, Report& report, bool i
 		report["SB3 Clip Fraction"] = avgClip.Get();
 		report["Policy Update Magnitude"] = policyUpdateMagnitude;
 		report["Critic Update Magnitude"] = criticUpdateMagnitude;
+		if (goalShortBefore.defined()) // must read > 0: a head left at lr = 0 never moves
+			report["GoalCriticShort/Update Magnitude"] = (goalShortBefore - models["goal_critic_short"]->CopyParams()).norm().item<float>();
 	{
 		const char* hs[4] = { "ev", "ctl", "vb", "uerr" };
 		for (int h = 0; h < 4; h++)
@@ -1417,6 +1452,9 @@ void GGL::PPOLearner::SetLearningRates(float policyLR, float criticLR) {
 	if (models["goal_critic"])
 		models["goal_critic"]->SetOptimLR(config.goalCritic.lr);
 
+	if (models["goal_critic_short"])
+		models["goal_critic_short"]->SetOptimLR(config.goalCriticShort.lr);
+
 	// HEADROOM V-dagger twins. These were MISSING here from the day they were added
 	// (9856813), and Model's ctor builds every optimizer at lr=0 (Util/Models.cpp) - under
 	// Muon, which they inherit from the critic config, lr=0 is an exact no-op. So 16.1M
@@ -1462,7 +1500,7 @@ GGL::ModelSet GGL::PPOLearner::GetPolicyModels() {
 		// "critic_trunk" is the value-side shared body - value-only, like the heads that read it.
 		// Eval/act paths never touch it (InferPolicyProbsFromModels reads shared_head + policy),
 		// and at 4.76M params it would otherwise be cloned into all 32 archived versions.
-		if (name == "critic" || name == "goal_critic" || name == "critic_trunk")
+		if (name == "critic" || name == "goal_critic" || name == "goal_critic_short" || name == "critic_trunk")
 			continue;
 
 		// HEADROOM V-dagger twins mirror the CRITIC head's config, so they are value heads and

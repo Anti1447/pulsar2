@@ -23,6 +23,10 @@ namespace GGL {
 		// the gauntlet forces 0. Sampling uses torch's global generator (ExternalSampling.h).
 		float temperature = 0.f;
 
+		// A bot whose controls our action table cannot express fills this in Act (one entry per global player, only the isOld ones
+		// are read); the caller then drives those cars with it (ApplyRawActions) instead of outActionIdx. Empty = table indices.
+		std::vector<RLGC::Action> rawActions;
+
 		virtual ~ExternalOpponent() = default;
 
 		// Largest team size (players per team) of an arena this bot can play in. The Learner leaves an arena that exceeds it

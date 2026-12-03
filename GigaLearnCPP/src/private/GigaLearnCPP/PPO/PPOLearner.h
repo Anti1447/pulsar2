@@ -94,6 +94,8 @@ namespace GGL {
 		// Secondary goal-only critic. Reads the CRITIC TRUNK when one is configured; with no critic
 		// trunk it keeps its historical independent form (own net, raw obs, no shared body).
 		torch::Tensor InferGoalCritic(torch::Tensor obs);
+		// Watch-only short-horizon goal critic (PPOLearnerConfig::goalCriticShort)
+		torch::Tensor InferGoalCriticShort(torch::Tensor obs);
 		// HEADROOM composition critic: min of the twin V-dagger heads (shared trunk).
 		// No-grad; used at learn-prep for one-iteration-frozen TD targets + the H field.
 		torch::Tensor InferVdagMin(torch::Tensor obs);

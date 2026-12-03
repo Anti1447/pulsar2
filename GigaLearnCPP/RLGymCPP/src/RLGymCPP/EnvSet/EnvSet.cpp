@@ -38,8 +38,13 @@ void _SaveEventCallback(Arena* arena, Car* saver, void* userInfo) {
 static constexpr float EVENT_SHOT_MIN_SPEED = 1000.f;
 
 void _BumpCallback(Arena* arena, Car* bumper, Car* victim, bool isDemo, void* userInfo) {
-	if (bumper->team == victim->team)
+	if (bumper->team == victim->team) {
+		// Teammate hits are kept apart from enemy bumps (BumpReward / BumpedPenalty and the demo counters are unchanged); tests/test_teammate_bump_engine.cpp
+		// shows the engine does report them, and never as a demo.
+		IncPlayerCounter<&RLGC::PlayerEventState::teamBump>(bumper, userInfo);
+		IncPlayerCounter<&RLGC::PlayerEventState::teamBumped>(victim, userInfo);
 		return;
+	}
 
 	IncPlayerCounter<&RLGC::PlayerEventState::bump>(bumper, userInfo);
 	IncPlayerCounter<&RLGC::PlayerEventState::bumped>(victim, userInfo);

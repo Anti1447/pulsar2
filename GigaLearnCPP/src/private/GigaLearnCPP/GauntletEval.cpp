@@ -4,6 +4,7 @@
 #include <private/GigaLearnCPP/PPO/PPOLearner.h>
 
 #include <RLGymCPP/StateSetters/KickoffState.h>
+#include <RLGymCPP/StateSetters/SeededPairState.h>
 #include <RLGymCPP/TerminalConditions/GoalScoreCondition.h>
 #include <RLGymCPP/TerminalConditions/NoTouchCondition.h>
 
@@ -58,8 +59,8 @@ GGL::GauntletEval::GauntletEval(const RLGC::EnvSetConfig& baseConfig, const Gaun
 		RLGC::EnvSet* es = new RLGC::EnvSet(ec);
 		for (int i = 0; i < es->arenas.size(); i++) {
 			es->rewards[i].clear();
-			es->stateSetters[i] = { new RLGC::KickoffState() };
-			es->terminalConditions[i] = { new RLGC::NoTouchCondition(10), new RLGC::GoalScoreCondition() };
+			es->stateSetters[i] = { config.randomStarts ? (RLGC::StateSetter*)new RLGC::SeededPairState(config.seed, i) : (RLGC::StateSetter*)new RLGC::KickoffState() };
+			es->terminalConditions[i] = { new RLGC::NoTouchCondition(config.randomStarts ? 20 : 10), new RLGC::GoalScoreCondition() };
 			if (es->state.gameStates[i].players.size() != (size_t)teamSize * 2)
 				RG_ERR_CLOSE("GauntletEval: arena " << i << " is not " << teamSize << "v" << teamSize
 					<< " (the env create function must lay out " << teamSize << "v" << teamSize << " arenas)");
@@ -104,7 +105,7 @@ GGL::MatchResult GGL::GauntletEval::Run(PPOLearner* ppo, ExternalOpponent& bot, 
 
 	MatchConfig mc;
 	mc.playersPerTeam = teamSize;
-	mc.maxSeconds = config.maxGameTime;
+	mc.maxSeconds = teamSize >= 2 ? config.maxGameTimeTeam : config.maxGameTime;
 	mc.alternateSides = true;
 
 	// Same seed for every bot and every run: the same kickoff layouts, so the series only moves when the policy does.
@@ -133,7 +134,7 @@ GGL::MatchResult GGL::GauntletEval::RunBots(ExternalOpponent& a, ExternalOpponen
 
 	MatchConfig mc;
 	mc.playersPerTeam = teamSize;
-	mc.maxSeconds = config.maxGameTime;
+	mc.maxSeconds = teamSize >= 2 ? config.maxGameTimeTeam : config.maxGameTime;
 	mc.alternateSides = true;
 
 	ScopedRandSeed seed(config.seed);

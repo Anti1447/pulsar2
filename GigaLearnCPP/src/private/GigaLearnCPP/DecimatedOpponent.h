@@ -41,6 +41,7 @@ namespace GGL {
 			inner->BeginServe(numPlayers);
 			phase.clear();
 			active.assign(numPlayers, 0); pending.assign(numPlayers, 0);
+			pendingRaw.clear(); rawActions.clear(); inner->rawActions.clear();
 		}
 
 		void Act(const std::vector<RLGC::GameState>& states, const std::vector<bool>& isOld,
@@ -70,12 +71,23 @@ namespace GGL {
 				std::vector<int> tmp(numPlayers, 0);
 				inner->Act(states, mask, terms, tmp);
 				for (int i = 0; i < numPlayers; i++) if (mask[i]) pending[i] = tmp[i];
+				// a bot that answers with raw controls (ExternalOpponent::rawActions) is held and released the same way
+				if (!inner->rawActions.empty()) {
+					if ((int)pendingRaw.size() != numPlayers) {
+						pendingRaw.assign(numPlayers, RLGC::Action(0, 0, 0, 0, 0, 0, 0, 0));
+						rawActions = pendingRaw;
+					}
+					for (int i = 0; i < numPlayers; i++) if (mask[i]) pendingRaw[i] = inner->rawActions[i];
+				}
 			}
 			g = 0;
 			for (int a = 0; a < numArenas; a++) {
 				const int n = (int)states[a].players.size();
 				if (phase[a] == emitStep || fresh[a])
-					for (int o = 0; o < n; o++) active[g + o] = pending[g + o];
+					for (int o = 0; o < n; o++) {
+						active[g + o] = pending[g + o];
+						if (!pendingRaw.empty()) rawActions[g + o] = pendingRaw[g + o];
+					}
 				for (int o = 0; o < n; o++) if (isOld[g + o]) outActionIdx[g + o] = active[g + o];
 				g += n;
 			}
@@ -84,5 +96,6 @@ namespace GGL {
 	private:
 		std::vector<int> phase;                  // per arena: env steps since this arena's last decision (0 = decide now), -1 = unknown
 		std::vector<int> active, pending;        // per global player: the action being held / the last decision awaiting release
+		std::vector<RLGC::Action> pendingRaw;    // as `pending`, for raw-control bots (the held ones are in rawActions)
 	};
 }

@@ -19,10 +19,14 @@
 #endif
 #include <private/GigaLearnCPP/PPO/ExperienceBuffer.h>
 #include <private/GigaLearnCPP/PPO/GAE.h>
+#include <private/GigaLearnCPP/Util/CriticMix.h>
 #include <private/GigaLearnCPP/PolicyVersionManager.h>
 #include <private/GigaLearnCPP/NextoOpponent.h>
 #include <private/GigaLearnCPP/GGLBotOpponent.h>
 #include <private/GigaLearnCPP/DecimatedOpponent.h>
+#include <private/GigaLearnCPP/RippleOpponent.h>
+#include <private/GigaLearnCPP/FuryOpponent.h>
+#include <private/GigaLearnCPP/RawControls.h>
 #include <private/GigaLearnCPP/TeacherDisagree.h>
 #include <private/GigaLearnCPP/GraphedPolicy.h>
 #include <RLGymCPP/TerminalConditions/NoTouchCondition.h>
@@ -335,6 +339,12 @@ GGL::Learner::Learner(EnvCreateFn envCreateFn, LearnerConfig config, StepCallbac
 		for (auto& spec : config.externalOpponent.bots) {
 			if (spec.kind == ExternalBotKind::NEXTO)
 				externalOpps.push_back(std::make_shared<NextoOpponent>(spec.path, device));
+			else if (spec.kind == ExternalBotKind::RIPPLE) {
+				if (config.tickSkip != 4)
+					RG_ERR_CLOSE("Ripple decides every 4 ticks; it cannot play in a tickSkip " << config.tickSkip << " run");
+				externalOpps.push_back(std::make_shared<RippleOpponent>(spec.path, device));
+			} else if (spec.kind == ExternalBotKind::FURY)
+				externalOpps.push_back(std::make_shared<FuryOpponent>(spec.path, device));
 			else
 				externalOpps.push_back(std::make_shared<GGLBotOpponent>(
 					spec.kind == ExternalBotKind::GALACTUS_V2 ? GGLBotKind::GALACTUS_V2
@@ -343,8 +353,9 @@ GGL::Learner::Learner(EnvCreateFn envCreateFn, LearnerConfig config, StepCallbac
 		}
 		if (config.externalOpponent.botTickSkip > 0 && config.externalOpponent.botTickSkip != config.tickSkip) {
 			for (auto& opp : externalOpps)
-				opp = std::make_shared<DecimatedOpponent>(opp, config.tickSkip, config.actionDelay,
-					config.externalOpponent.botTickSkip, config.externalOpponent.botActionDelay);
+				if (!std::dynamic_pointer_cast<RippleOpponent>(opp)) // trained at tickSkip 4, with its delay built in
+					opp = std::make_shared<DecimatedOpponent>(opp, config.tickSkip, config.actionDelay,
+						config.externalOpponent.botTickSkip, config.externalOpponent.botActionDelay);
 			RG_LOG("\tExternal opponents run at their trained rate: one decision per " << config.externalOpponent.botTickSkip
 				<< " ticks, latency " << config.externalOpponent.botActionDelay << " ticks (learner tickSkip " << config.tickSkip << ", actionDelay " << config.actionDelay << ")");
 		}
@@ -353,6 +364,18 @@ GGL::Learner::Learner(EnvCreateFn envCreateFn, LearnerConfig config, StepCallbac
 		if (!externalOpps.empty())
 			RG_LOG("\tExternal opponents pick actions by " << (config.externalOpponent.sampleTemperature > 0
 				? "sampling at temperature " + std::to_string(config.externalOpponent.sampleTemperature) : std::string("argmax")));
+		{
+			float total = 0;
+			for (auto& spec : config.externalOpponent.bots)
+				if (spec.trainServe)
+					total += spec.serveWeight;
+			for (size_t i = 0; i < config.externalOpponent.bots.size() && total > 0; i++) {
+				auto& spec = config.externalOpponent.bots[i];
+				if (spec.trainServe)
+					RG_LOG("\tExternal serve share: bot #" << i << " (kind " << (int)spec.kind << ") "
+						<< 100 * config.externalOpponent.serveFrac * spec.serveWeight / total << "% of iterations");
+			}
+		}
 		externalStats = std::vector<ExternalOpponentStats>(externalOpps.size());
 		for (size_t i = 0; i < externalOpps.size(); i++)
 			externalPlay.push_back(std::make_shared<ExternalPlayStats>());
@@ -366,6 +389,15 @@ GGL::Learner::Learner(EnvCreateFn envCreateFn, LearnerConfig config, StepCallbac
 				gauntletLast.assign(externalOpps.size(), GauntletResult());
 				RG_LOG("\tGauntlet: " << config.gauntlet.gamesPerBot << " deterministic kickoff games per mode (1v1" << (config.gauntlet.extraTeamSizes.empty() ? "" : " + 2v2/3v3") << ") vs each of "
 					<< externalOpps.size() << " bots every " << config.gauntlet.everyIterations << " iterations (seed " << config.gauntlet.seed << ")");
+				if (config.gauntlet.randomEveryIterations > 0) {
+					GauntletConfig rc = config.gauntlet;
+					rc.randomStarts = true;
+					rc.gamesPerBot = config.gauntlet.randomGamesPerBot;
+					rc.seed = config.gauntlet.randomSeed;
+					gauntletRandom = std::make_shared<GauntletEval>(envSet->config, rc, obsSize);
+					RG_LOG("\tGauntlet (seeded random starts): " << rc.gamesPerBot << " games per mode per bot every " << config.gauntlet.randomEveryIterations
+						<< " iterations (seed " << rc.seed << ")");
+				}
 			}
 		}
 	}
@@ -563,6 +595,7 @@ void GGL::Learner::SaveStats(std::filesystem::path path) {
 		}
 	}
 	j["gauntlet_last_iter"] = gauntletLastIter;
+	j["gauntlet_random_last_iter"] = gauntletRandomLastIter;
 
 	if (versionMgr)
 		versionMgr->AddRunningStatsToJSON(j);
@@ -648,6 +681,7 @@ void GGL::Learner::LoadStats(std::filesystem::path path) {
 		}
 	}
 	gauntletLastIter = j.value("gauntlet_last_iter", (int64_t)0);
+	gauntletRandomLastIter = j.value("gauntlet_random_last_iter", (int64_t)0);
 
 	if (config.exploiter.enabled || config.gcoRun)
 		exploiterRampStartTs = j.value("exploiter_ramp_start_ts", (int64_t)-1);
@@ -663,7 +697,54 @@ void GGL::Learner::LoadStats(std::filesystem::path path) {
 // Gauntlet: fixed-seed deterministic 1v1 kickoff games of the current policy (ppo->models) against each external bot.
 // Runs in the barrier zone (the collection worker is idle), borrowing the bots the serve iterations use: their per-run state
 // is reset by BeginServe, which both the match loop and the next serve call first.
+void GGL::Learner::RunGauntletRandom(Report& report) {
+	if (!gauntletRandom || config.renderMode || exitRequested)
+		return;
+	auto& gc = config.gauntlet;
+	if (totalIterations == 0 || (int64_t)totalIterations - gauntletRandomLastIter < gc.randomEveryIterations)
+		return;
+	gauntletRandomLastIter = (int64_t)totalIterations;
+	RG_LOG("Running seeded random-start gauntlet (" << gc.randomGamesPerBot << " games per mode) vs each of " << externalOpps.size() << " bots...");
+	Timer timer = {};
+	nlohmann::json line = {};
+	line["total_timesteps"] = totalTimesteps;
+	line["iteration"] = totalIterations;
+	std::map<int, float> modeWinSum = {};
+	std::map<int, int> modeBots = {};
+	std::vector<int> sizes = { 1 };
+	for (int ts : gc.extraTeamSizes) sizes.push_back(ts);
+	for (size_t i = 0; i < externalOpps.size(); i++) {
+		const std::string& name = externalOpps[i]->name;
+		for (int ts : sizes) {
+			if (ts > externalOpps[i]->MaxTeamSize())
+				continue;
+			MatchResult r = gauntletRandom->Run(ppo, *externalOpps[i], ts);
+			std::string mode = std::to_string(ts) + "v" + std::to_string(ts);
+			float g = (float)RS_MAX(r.games, 1), win = 100.f * r.winsA / g;
+			report["GauntletRandom/" + name + "/" + mode + " Win %"] = win;
+			report["GauntletRandom/" + name + "/" + mode + " Draw %"] = 100.f * r.draws / g;
+			report["GauntletRandom/" + name + "/" + mode + " Loss %"] = 100.f * r.winsB / g;
+			modeWinSum[ts] += win;
+			modeBots[ts]++;
+			// Same JSON shape as GAUNTLET_LOG.jsonl: 1v1 keys at the bot level, 2v2/3v3 nested
+			nlohmann::json one = { {"games", r.games}, {"wins", r.winsA}, {"losses", r.winsB}, {"draws", r.draws},
+				{"first_touch_us", r.firstTouchA}, {"first_touch_bot", r.firstTouchB}, {"first_touch_both", r.firstTouchBoth}, {"mean_game_s", r.seconds / g} };
+			if (ts == 1) { for (auto it = one.begin(); it != one.end(); ++it) line[name][it.key()] = it.value(); }
+			else line[name][mode] = one;
+			RG_LOG(" > random " << name << " " << mode << ": " << r.winsA << "W " << r.winsB << "L " << r.draws << "D");
+		}
+	}
+	for (auto& kv : modeWinSum)
+		report["GauntletRandom/Mean " + std::to_string(kv.first) + "v" + std::to_string(kv.first) + " Win %"] = kv.second / (float)modeBots[kv.first];
+	RG_LOG(" > random gauntlet took " << timer.Elapsed() << "s");
+	if (!config.checkpointFolder.empty()) {
+		std::filesystem::create_directories(config.checkpointFolder);
+		std::ofstream(config.checkpointFolder / "GAUNTLET_RANDOM_LOG.jsonl", std::ios::app) << line.dump() << "\n";
+	}
+}
+
 void GGL::Learner::RunGauntlet(Report& report) {
+	RunGauntletRandom(report);
 	if (!gauntlet || config.renderMode || exitRequested)
 		return;
 	auto& gc = config.gauntlet;
@@ -1803,6 +1884,7 @@ void GGL::Learner::Start() {
 
 		// Deliberate-practice DRILLS (Stage 3): off unless explicitly enabled with a bank attached
 		const bool goalCriticOn = config.ppo.goalCritic.enabled && !render;
+		const bool goalShortOn = goalCriticOn && config.ppo.goalCriticShort.enabled; // watch-only, shares the goal channel
 
 		// The report key the skill tracker writes for the TRAINING arenas' team size
 		// ("Rating/1v1", "Rating/2v2", ...). Every in-loop rating consumer (steering rating
@@ -2222,6 +2304,8 @@ void GGL::Learner::Start() {
 					perTeam[(int)pl.team]++;
 				if (perTeam[0] != perTeam[1] && !config.externalOpponent.serveUnevenTeams)
 					return false;
+				if (perTeam[0] < 31 && (config.externalOpponent.bots[extIdx].retiredTeamSizeMask >> perTeam[0]) & 1)
+					return false; // retired from this game mode (ExternalBotSpec::retiredTeamSizeMask)
 				return RS_MAX(perTeam[0], perTeam[1]) <= externalOpps[extIdx]->MaxTeamSize();
 			};
 			auto fnServedArenaCount = [&](int extIdx) {
@@ -2263,8 +2347,11 @@ void GGL::Learner::Start() {
 					float oldShare = oldAvailable
 						? RS_MAX(0.f, (1 - externalShare) * config.trainAgainstOldChance - poolShare) : 0.f;
 					if (roll < externalShare) {
-						// One bot for the whole fleet this iteration, uniform over the configured ones
-						std::uniform_int_distribution<size_t> pickBot(0, serveBots.size() - 1);
+						// One bot for the whole fleet this iteration, drawn by ExternalBotSpec::serveWeight
+						std::vector<float> serveWeights;
+						for (size_t b : serveBots)
+							serveWeights.push_back(config.externalOpponent.bots[b].serveWeight);
+						std::discrete_distribution<size_t> pickBot(serveWeights.begin(), serveWeights.end());
 						externalOppIdx = (int)serveBots[pickBot(oppRng)];
 						// A bot with a team-size limit (Dice: 2) only serves the arenas it can play; with none in the fleet this
 						// iteration is plain self-play rather than a serve with nothing to serve.
@@ -2617,6 +2704,8 @@ void GGL::Learner::Start() {
 						}
 
 						envSet->StepFirstHalf(true);
+						if (!render)
+							ClearRawActions(*envSet); // raw controls (Ripple) last one step only; the viewer manages its own
 
 						Timer inferTimer = {};
 
@@ -2660,6 +2749,7 @@ void GGL::Learner::Start() {
 								std::vector<int> extActions(numPlayers, 0);
 								externalOpps[externalOppIdx]->Act(envSet->state.gameStates, oldVersionPlayerMask,
 									extStartedFresh, extActions);
+								ApplyRawActions(*envSet, *externalOpps[externalOppIdx], oldVersionPlayerMask);
 								auto tExt = torch::tensor(extActions);
 								tOldActions = tExt.index_select(0, tOldPlayerIndices);
 							} else {
@@ -3261,6 +3351,18 @@ void GGL::Learner::Start() {
 						}
 						if (tNextTruncStates.defined())
 							tGoalTruncValPreds = ppo->InferGoalCritic(tNextTruncStates.to(ppo->device, true, true)).cpu();
+					}
+					torch::Tensor tShortValPreds, tShortTruncValPreds;
+					if (goalShortOn) {
+						const int64_t rows = (int64_t)combinedTraj.Length();
+						const int64_t chunk = ppo->device.is_cpu() ? RS_MAX((int64_t)1, rows) : (int64_t)ppo->config.miniBatchSize;
+						tShortValPreds = torch::zeros({ rows });
+						for (int64_t start = 0; start < rows; start += chunk) {
+							const int64_t end = RS_MIN(start + chunk, rows);
+							tShortValPreds.slice(0, start, end).copy_(ppo->InferGoalCriticShort(tStates.slice(0, start, end).to(ppo->device, true, true)).cpu(), true);
+						}
+						if (tNextTruncStates.defined())
+							tShortTruncValPreds = ppo->InferGoalCriticShort(tNextTruncStates.to(ppo->device, true, true)).cpu();
 					}
 					report["Value Pred Time"] = valPredTimer.Elapsed();
 
@@ -3937,6 +4039,7 @@ void GGL::Learner::Start() {
 					// injector and not the other. Both are now reported and the difference IS
 					// the composite injection budget.
 					float rawAdvAbsMean = tAdvantages.abs().mean().item<float>();
+					const torch::Tensor tMainAdvRaw = tAdvantages; // every injector below builds a new tensor, this one stays
 
 					// ===== HEADROOM (composition critic; PPOLearnerConfig::vdagEnabled) =====
 					// TD targets in the critic's own units WITHOUT touching GAE internals:
@@ -4139,6 +4242,7 @@ void GGL::Learner::Start() {
 					//     std-matched advantage blend. The goal channel is ±1 at goal terminals and 0
 					//     elsewhere, so returnStd=0/clip=0 (no standardization — it's already bounded).
 					torch::Tensor tGoalTargetVals;
+					float mixRefStd = 0; // dense advantage std before the goal blends (the short goal critic's reference too)
 					if (goalCriticOn) {
 						torch::Tensor tGoalRews = torch::tensor(combinedTraj.goalRews);
 						RG_ASSERT(tGoalRews.size(0) == (int64_t)combinedTraj.Length());
@@ -4174,6 +4278,7 @@ void GGL::Learner::Start() {
 						// Std-matched blend: beta is the FRACTION of dense-advantage scale contributed.
 						// Centered so the blend shifts relative preferences, never the average gradient.
 						float advStd = tAdvantages.std().item<float>();
+						mixRefStd = advStd;
 						float goalAdvStd = tGoalAdvantages.std().item<float>();
 						if (config.ppo.goalCritic.beta > 0 && goalAdvStd > 1e-8f && advStd > 1e-8f) {
 							float betaEff = config.ppo.goalCritic.beta * advStd / goalAdvStd;
@@ -4181,6 +4286,45 @@ void GGL::Learner::Start() {
 							tAdvantages = tAdvantages + injected;
 							report["GoalCritic/Blend BetaEff"] = betaEff;
 							report["GoalCritic/Injected Abs Mean"] = injected.abs().mean().item<float>();
+						}
+					}
+					// Short-horizon goal critic: its own GAE pass at the main gamma. The panels compare its predictions with what happened; with
+					// goalCriticShort.beta > 0 it also shapes the policy (Util/CriticMix.h), otherwise it is watch-only.
+					torch::Tensor tGoalShortTargetVals;
+					if (goalShortOn) {
+						torch::Tensor tShortRews = torch::tensor(combinedTraj.goalRews);
+						torch::Tensor tShortAdvantages, tShortReturns;
+						float shortClipPortion;
+						GAE::Compute(
+							tShortRews, tTerminals, tShortValPreds, tShortTruncValPreds,
+							tShortAdvantages, tGoalShortTargetVals, tShortReturns, shortClipPortion,
+							config.ppo.gaeGamma, config.ppo.gaeLambda, /*returnStd=*/0, /*clipRange=*/0
+						);
+						torch::Tensor outcomeMask = tShortReturns.abs() > 1e-6f;
+						if (outcomeMask.sum().item<int64_t>() > 100) {
+							auto fnCorr = [&](const torch::Tensor& a, const torch::Tensor& b) {
+								auto ac = a - a.mean(), bc = b - b.mean();
+								return ((ac * bc).mean() / (a.std(false) * b.std(false) + 1e-8f)).item<float>();
+							};
+							torch::Tensor outcome = tShortReturns.sign().masked_select(outcomeMask);
+							report["GoalCriticShort/Value-Outcome Corr"] = fnCorr(tShortValPreds.masked_select(outcomeMask), outcome);
+							report["GoalCriticShort/Adv-Outcome Corr"] = fnCorr(tShortAdvantages.masked_select(outcomeMask), outcome);
+						}
+						const float targetVar = tGoalShortTargetVals.var(false).item<float>();
+						if (targetVar > 1e-8f)
+							report["GoalCriticShort/Explained Variance"] = 1.f - (tGoalShortTargetVals - tShortValPreds).var(false).item<float>() / targetVar;
+						report["GoalCriticShort/Mean Val"] = tShortValPreds.mean().item<float>();
+						report["GoalCriticShort/Val Abs Mean"] = tShortValPreds.abs().mean().item<float>();
+						if (config.ppo.goalCriticShort.beta > 0) {
+							float betaEff = 0;
+							auto before = tAdvantages;
+							tAdvantages = MixShortGoalCritic(before, tMainAdvRaw, tShortAdvantages, mixRefStd,
+								config.ppo.goalCriticShort.mainScale, config.ppo.goalCriticShort.beta, &betaEff);
+							report["GoalCriticShort/Blend BetaEff"] = betaEff;
+							report["GoalCriticShort/Main Scale"] = betaEff > 0 ? config.ppo.goalCriticShort.mainScale : 1.f;
+							report["GoalCriticShort/Injected Abs Mean"] = betaEff > 0
+								? (betaEff * (tShortAdvantages - tShortAdvantages.mean())).abs().mean().item<float>() : 0.f;
+							report["GoalCriticShort/Mix Change Abs Mean"] = (tAdvantages - before).abs().mean().item<float>();
 						}
 					}
 					// AFTER every injector. GAE/Injected Frac is the composite injection budget -
@@ -4385,6 +4529,7 @@ void GGL::Learner::Start() {
 					experience.data.headLabels = tHeadLabels; // CRITIC HEADS labels, same convention
 					if (goalCriticOn)
 						experience.data.goalTargetValues = tGoalTargetVals;
+					experience.data.goalShortTargetValues = tGoalShortTargetVals; // undefined when the watch-only critic is off
 
 					if (reachOn) {
 						experience.data.carHerGoals = torch::tensor(combinedTraj.carHerGoals).reshape({ -1, 6 });

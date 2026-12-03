@@ -24,6 +24,7 @@
 #include <RLGymCPP/Rewards/OffsidePenalty.h>
 #include <RLGymCPP/Rewards/TooFarFromTheBallPenalty.h>
 #include <RLGymCPP/Rewards/TeammateSpacingPenalty.h>
+#include <RLGymCPP/Rewards/Events/TeammateBumpPenalty.h>
 #include <RLGymCPP/Rewards/GoalSpeedReward.h>
 #include <RLGymCPP/Rewards/TouchBallToGoalAccelReward.h>
 #include <RLGymCPP/Rewards/RotationRewards.h>
@@ -81,8 +82,8 @@ static float g_TrainGamma = TRAIN_GAMMA;      // what MakeEnv threads into Build
 // 2026-11-26 evening (user-directed): Pulsar3 pays WavedashGainReward (speed gained by the dodge, +25% toward the ball) at 20 instead of
 // the per-landing WavedashReward at 12. The CPU comparison run keeps the old one at 1 (and Rolv 0), as the RocketGPU trial does.
 static bool g_Pulsar3OldWavedash = false;
-static float g_Pulsar3WavedashWeight = 15.f; // 20 -> 15 on 2026-11-27 (user-directed)
-static float g_Pulsar3RolvWeight = 5.f;
+static float g_Pulsar3WavedashWeight = 0.f; // 20 -> 15 on 2026-11-27, 15 -> 10 -> 7.5 -> 5 on 2026-11-28, removed 2026-11-29 (all user-directed)
+static float g_Pulsar3RolvWeight = 0.f;       // 5 -> removed 2026-11-29 (user-directed)
 static float g_RewardStepScale = 1.f;         // per-step reward terms (BuildRewards stepScale)
 static constexpr float PULSAR3_GAMMA = 0.99846f;       // 15 s half-life at 30 Hz: 0.5^(1/450)
 static constexpr float PULSAR3_GOAL_GAMMA = 0.9997f;   // ~77 s half-life at 30 Hz: 0.5^(1/2310)
@@ -125,7 +126,9 @@ static constexpr int MAX_PLAYERS_PER_TEAM = 3;
 // 2026-11-10 (user directed): 2v2 raised back from 0.1667 -> 0.3333. PHASE_B_FRAC_3V3 below is still 0.3333, so the arena mix is 1/3 each (342 1v1 / 341 2v2 / 341 3v3 at 1024 games),
 // as confirmed by the trainer log on 2026-11-11 and kept deliberately (user: "Leave 1/3 each"). To get ~1v1 0.5 / 2v2 0.3333 / 3v3 0.1667, lower PHASE_B_FRAC_3V3 to 0.1667f.
 static constexpr float PHASE_B_FRAC_2V2 = 0.3333f;
-static constexpr float PHASE_B_FRAC_3V3 = 0.3333f;
+// 2026-12-01 (user-directed): 3v3 0.3333 -> 0.3833, taken from 1v1 (the remainder: 0.3333 -> 0.2834). About 291 1v1 / 341 2v2 / 392 3v3 at 1024 games. Revert: 0.3333f.
+// 2026-12-02 (user-directed): 3v3 0.3833 -> 0.4333, taken from 1v1 (remainder 0.2834 -> 0.2334). About 239 1v1 / 341 2v2 / 444 3v3 at 1024 games. Revert: 0.3833f.
+static constexpr float PHASE_B_FRAC_3V3 = 0.4333f;
 
 // AUTOMATIC PHASE-B TRIGGER ("once 1v1 performs decently", made mechanical): when
 // Rating/1v1 posts PHASE_B_TRIGGER_STREAK consecutive skill-tracker evals at or above
@@ -213,7 +216,7 @@ static float TEAM_SPIRIT = 0.3f;
 // === PULSAR3 REWARD STACK (user-directed 2026-11-23, supersedes the first Pulsar3 paste; docs/ledger/H-020.md) ===
 // A leaner stack than main 6.1's BuildRewards: flat DemoReward 37.5 only (no OffensiveDemo), no VerifiedShot, ConsecutiveAirTouch, WallJumpToBall, Dribble, CatchBall,
 // UnifiedAirDribble, FlipReset family or flat WavedashReward; KickoffRace removed 2026-11-25; AerialTouch 120 / AirIntercept 75 at the scaffold weights; RolvWavedash 5; GoalSpeed 75; Goal
-// exactly +-150 zero-sum (GoalReward(), no -0.85 concede discount). Classes are the repo's current ones (e.g. BallProximityPotential is the spacing-aware version).
+// +-150 until 2026-11-28, then +150 / -127.5 (GoalReward(-0.85f)). Classes are the repo's current ones (e.g. BallProximityPotential is the spacing-aware version).
 // stepScale (0.5 at tickSkip 4) multiplies the per-step terms so their cost per second matches tickSkip 8.
 // 2026-11-28 FLIP RESET CHAIN (user-directed; docs/reward_scenarios/FlipResetChain_2026-11-28.md). OFF until the bot is better in the air (user): it adds
 // the four chain rewards below to the Pulsar3 stack and the WallSetupState reset slice (0.125 of resets, taken evenly from the four non-kickoff slices).
@@ -224,31 +227,40 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 	std::vector<WeightedReward> rewards = {
 		{ new BallToGoalPotentialReward(gamma), 75.f },
 		{ new ZeroSumReward(new TouchAccelReward(), TEAM_SPIRIT), 10.f },
-		{ new ZeroSumReward(new DemoReward(), TEAM_SPIRIT), 50.f }, /* 2026-11-27 user-directed: 37.5 -> 50 */
+		{ new ZeroSumReward(new DemoReward(), TEAM_SPIRIT), 75.f }, /* 2026-12-01 user-directed: 50 -> 75 (+50%); 2026-11-27 user-directed: 37.5 -> 50 */
 		// 2026-11-24 (user-directed, from memory of the weights): OffensiveDemo 75, VerifiedShot 25, ConsecutiveAirTouch 60, WallJumpToBall 15 added to the Pulsar3 stack.
 		{ new ZeroSumReward(new OffensiveDemoReward(), TEAM_SPIRIT), 100.f }, /* 2026-11-27 user-directed: 75 -> 100 */
 		{ new ZeroSumReward(new BallProximityPotentialReward(gamma), TEAM_SPIRIT), 4.f },
-		{ new ZeroSumReward(new GuardedPickupBoostReward(), TEAM_SPIRIT), 8.f }, // 6 -> 8 on 2026-11-27 (user-directed)
-		{ new ZeroSumReward(new AerialTouchReward(), TEAM_SPIRIT), 120.f },
-		{ new ZeroSumReward(new AirInterceptPotentialReward(gamma), TEAM_SPIRIT), 75.f },
-		{ new ZeroSumReward(new ConsecutiveAirTouchReward(gamma), TEAM_SPIRIT), 120.f }, /* 2026-11-27 user-directed: 60 -> 120 */
+		{ new ZeroSumReward(new GuardedPickupBoostReward(), TEAM_SPIRIT), 10.f }, // 6 -> 8 on 2026-11-27, 8 -> 10 on 2026-11-29 (user-directed)
+		{ new ZeroSumReward(new AerialTouchReward(), TEAM_SPIRIT), 30.f }, /* 2026-11-28 user-directed: 120 -> 90; 2026-11-29: 90 -> 60; 2026-12-01: 60 -> 30 */
+		{ new ZeroSumReward(new AirInterceptPotentialReward(gamma), TEAM_SPIRIT), 50.f }, /* 2026-11-29 user-directed: 75 -> 50 */
+		{ new ZeroSumReward(new ConsecutiveAirTouchReward(gamma), TEAM_SPIRIT), 60.f }, /* 2026-11-27 user-directed: 60 -> 120; 2026-11-28: 120 -> 90; 2026-11-29: 90 -> 60 */
 		{ new ZeroSumReward(new WallJumpToBallReward(gamma), TEAM_SPIRIT), 15.f },
 		{ new ZeroSumReward(new OpposedSaveReward(), TEAM_SPIRIT), 25.f },
 		{ new ZeroSumReward(new VerifiedShotReward(), TEAM_SPIRIT), 25.f },
-		{ new ZeroSumReward(new CarEnergyPotentialReward(gamma), TEAM_SPIRIT), 32.f }, // 75 -> 25 on 2026-11-26, 25 -> 50 later that night, 50 -> 32 on 2026-11-27 for about a 40% reward share (all user-directed)
+		{ new ZeroSumReward(new CarEnergyPotentialReward(gamma, 1.5f, /*linearBoost=*/true), 0.2f /* own team spirit: 80% own car, not TEAM_SPIRIT */), 35.f }, /* 2026-12-02 user-directed after the flip audit: stored boost is LINEAR (boost/100) at scale 1.5 instead of sqrt at 2.0 (revert: gamma, 2.0f); 2026-12-01 user-directed: team spirit 0.6 -> 0.2 for this term only; 2026-12-01 user-directed: boost inside the potential 1.5 -> 2.0;2026-11-29 user-directed: weight 25 -> 35 (about 11:4x); boost inside the potential x1.5; 2026-11-28: 32 -> 75, then 75 -> 25 */ // 75 -> 25 on 2026-11-26, 25 -> 50 later that night, 50 -> 32 on 2026-11-27 for about a 40% reward share (all user-directed)
 		{ new TimeCostReward(), 0.01f * stepScale },
 		{ new ZeroSumReward(new TeamPressureReward(), TEAM_SPIRIT), 0.2f * stepScale }, /* 2026-11-27 user-directed: 0.15 -> 0.2 (0.1 per step at 30 Hz) */
 		// 2026-11-25 (user-directed) KickoffRaceReward (ZeroSum, 60) removed: its 45-step window is 1.5 s at 30 Hz and the earliest kickoff touch comes later, so it paid nothing.
 		{ new KickoffOutcomeReward(), 30.f },
 		{ new OffsidePenalty(), 0.15f * stepScale }, /* 2026-11-27 user-directed: 0.1 -> 0.15 (0.075 per step at 30 Hz) */
 		{ new TooFarFromTheBallPenalty(3000.f, 4000.f, 5000.f, 500.f), 0.2f * stepScale },
-		{ new TeammateSpacingPenalty(1000.f, 1500.f), 3.f * stepScale }, // 2 -> 3 on 2026-11-27 (user-directed, against crowding and teammate bumps)
-		{ new RolvWavedashReward(), g_Pulsar3RolvWeight },
-		// 2026-11-24 (user-directed): the simple WavedashReward (CommonRewards.h: 1.0 on the landing step after a flip began airborne) at 10. Bare, NOT zero-sum.
-		{ g_Pulsar3OldWavedash ? static_cast<Reward*>(new WavedashReward()) : static_cast<Reward*>(new WavedashGainReward()), g_Pulsar3WavedashWeight },
+		// TeammateSpacingPenalty removed 2026-11-29 (user-directed: suspected of keeping defenders from joining a save), RE-ADDED 2026-12-01 (user-directed) with the same
+		// values: (1000, 1500) at 3 x stepScale, a bare per-player penalty in 2v2 / 3v3. Revert: delete the line.
+		{ new TeammateSpacingPenalty(1000.f, 1500.f), 3.f * stepScale },
+		// TeammateBumpPenalty (new 2026-12-01, user-directed): -1 x 10 for the car that bumps a teammate (0 in 1v1; the victim pays nothing). Revert: delete the line.
+		{ new TeammateBumpPenalty(), 10.f },
 		{ new ZeroSumReward(new GoalSpeedReward(), TEAM_SPIRIT), 75.f },
-		{ new GoalReward(), 150 }
+		// 2026-11-28 (user-directed): scorer +150 / conceder -127.5 (concedeScale -0.85) again; weight stays 150. Not zero-sum: each goal nets +22.5 per pair.
+		// Revert: GoalReward() restores the exact +-150.
+		{ new GoalReward(-0.85f), 150 }
 	};
+	// WAVEDASH REWARDS REMOVED from Pulsar3 (user-directed 2026-11-29): both weights are 0, and a zero weight is not added (so no reward-share
+	// panel either). The P2GPU comparison mode still sets its own weights. Restore: WavedashGain 5 / Rolv 5 above.
+	if (g_Pulsar3RolvWeight > 0)
+		rewards.push_back({ new RolvWavedashReward(), g_Pulsar3RolvWeight });
+	if (g_Pulsar3WavedashWeight > 0)
+		rewards.push_back({ g_Pulsar3OldWavedash ? static_cast<Reward*>(new WavedashReward()) : static_cast<Reward*>(new WavedashGainReward()), g_Pulsar3WavedashWeight });
 	if (g_Pulsar3FlipChain) {
 		// The two shaping terms convert their per-step amounts with the step time themselves: no stepScale.
 		rewards.push_back({ new ZeroSumReward(new FlipResetSetupReward(true), TEAM_SPIRIT), 15.f });
@@ -1228,6 +1240,56 @@ static void ConfigurePulsar3(LearnerConfig& cfg) {
 		else
 			RG_LOG("WARNING: Pulsar2 v1.0.28 checkpoint not found at " << pulsar2Folder << ", Pulsar3 trains without it");
 	}
+	// Ripple v1.1 (user-directed 2026-11-30, docs/RIPPLE_OPPONENT.md; Rolv, CC BY-NC-SA 4.0): serves and joins the gauntlet. With it the 0.20 serve share is split
+	// among the serving bots (see the share lines below). It runs at its own tickSkip 4 with its built-in delay (not decimated).
+	// Revert: delete this block, rebuild, restart.
+	{
+		const char* rippleModel = "../rlbot-run/ripple/ripple-v1.1.pt";
+		if (std::filesystem::exists(rippleModel))
+			cfg.externalOpponent.bots.push_back({ ExternalBotKind::RIPPLE, rippleModel, true });
+		else
+			RG_LOG("WARNING: Ripple model not found at " << rippleModel << ", Pulsar3 trains without it");
+	}
+	// Fury 200B (user-directed 2026-12-01, docs/NEW_OPPONENTS.md; HappyBavarian07, MIT): an 8-tick bot, wrapped like Nexto (latency 4 here; its trained latency is 7).
+	// Serves and joins the gauntlet. Revert: delete this block, rebuild, restart.
+	{
+		const char* furyFolder = "../rlbot-run/fury";
+		if (std::filesystem::exists(std::filesystem::path(furyFolder) / "POLICY.lt"))
+			cfg.externalOpponent.bots.push_back({ ExternalBotKind::FURY, furyFolder, true });
+		else
+			RG_LOG("WARNING: Fury model not found at " << furyFolder << ", Pulsar3 trains without it");
+	}
+	// PER-MODE RETIREMENT (user rule 2026-12-02, docs/BOT_RETIREMENT.md): ../RETIRED_SERVES.json, e.g. {"Nexto":[1],"Fury":[2,3]}, lists the team sizes (1 = 1v1) in which a bot
+	// no longer serves training. It stays loaded and in the gauntlet (measurement only). Read once at start; tools/gate_retire_bots.py writes it. Missing file = nobody retired.
+	// Revert: delete the file (or the entry) and restart.
+	{
+		std::ifstream f("../RETIRED_SERVES.json");
+		std::string txt((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		auto nameOf = [](ExternalBotKind k) -> const char* {
+			switch (k) {
+			case ExternalBotKind::NEXTO: return "Nexto"; case ExternalBotKind::GALACTUS_V2: return "GalactusV2";
+			case ExternalBotKind::CHRONOS_V2: return "ChronosV2"; case ExternalBotKind::DICE: return "Dice";
+			case ExternalBotKind::RIPPLE: return "Ripple"; case ExternalBotKind::FURY: return "Fury";
+			case ExternalBotKind::PULSAR2: return "Pulsar2";
+			}
+			return "";
+		};
+		for (auto& bot : cfg.externalOpponent.bots) {
+			size_t at = txt.find(std::string("\"") + nameOf(bot.kind) + "\"");
+			if (at == std::string::npos) continue;
+			size_t lo = txt.find('[', at), hi = txt.find(']', at);
+			if (lo == std::string::npos || hi == std::string::npos || hi < lo) continue;
+			for (size_t i = lo + 1; i < hi; i++)
+				if (txt[i] >= '1' && txt[i] <= '3') bot.retiredTeamSizeMask |= 1 << (txt[i] - '0');
+			RG_LOG("Retired from training serves: " << nameOf(bot.kind) << " mask " << bot.retiredTeamSizeMask << " (team sizes, bit n = n per team)");
+		}
+	}
+	// Outside bots 0.20 -> 0.24, taken from old versions (user, 2026-12-01): six serving bots (GalactusV2, ChronosV2, Nexto, Pulsar2, Ripple, Fury; Nexto kept, SeerV6
+	// left out) at 4% each. trainAgainstOldChance 0.30 -> 0.20 / 0.76, so old versions go from 24% to 20% of iterations and self-play stays at 56%.
+	// Revert: delete these two lines (serveFrac back to 0.20, old chance to 0.30).
+	if (const char* sm = std::getenv("GGL_SMOKE"); !(sm && sm[0] && std::string(sm) != "0"))
+		cfg.externalOpponent.serveFrac = 0.24f;
+	cfg.trainAgainstOldChance = 0.20f / 0.76f;
 	// Batch halved (user-directed 2026-11-23, at ~315M steps): 400k -> 200k steps per iteration (8 minibatches of 25k per epoch). Updates per step double, and each arena's
 	// slice is ~195 steps (~6.5 s) so more trajectories end in a critic bootstrap. Iteration-denominated cadences are scaled to keep their STEP spacing: the gauntlet runs
 	// every 100 iterations (still every 20M steps). Not applied under GGL_SMOKE, which sets its own tiny batch.
@@ -1235,11 +1297,26 @@ static void ConfigurePulsar3(LearnerConfig& cfg) {
 		cfg.ppo.tsPerItr = 200'000;
 		cfg.ppo.batchSize = 200'000;
 		cfg.gauntlet.everyIterations = 100;
+		// Seeded random-start gauntlet (user, 2026-12-02, docs/RANDOM_GAUNTLET.md): a separate series beside the kickoff one, 96 games per mode per bot every 200 iterations
+		// (about +9% wall clock). Revert: set randomEveryIterations = 0 (the kickoff series is not touched either way).
+		cfg.gauntlet.randomEveryIterations = 200;
 	}
 	// BF16 learn pass (user-directed 2026-11-25, docs/ledger/H-021.md): 21-22% faster per minibatch in the offline test; effect on playing
 	// strength untested. Revert: delete this line, rebuild, restart (checkpoints stay compatible; the pre-switch copy is in
 	// build/checkpoints_pulsar3_pre_bf16).
 	cfg.ppo.bf16Learn = true;
+	// Short-horizon goal critic (user-directed 2026-11-28): goals only, at the main critic's horizon, 2 x 1280. Panels GoalCriticShort/*.
+	// Revert: delete these three lines, rebuild, restart (its checkpoint file is then simply ignored).
+	cfg.ppo.goalCriticShort.enabled = true;
+	// Policy influence (user-directed 2026-11-28, watch-only until about 15.0B): 12.5% of the critic weights, taken from the main critic. Weights in units of
+	// the advantage std: main 0.84 (was 1), short goal 0.161, long goal 0.25, seek 0.04 -> shares 65.1 / 12.5 / 19.4 / 3.1% (was 77.5 / 0 / 19.4 / 3.1).
+	// ON from 18.035B (2026-11-29, user-directed) at a 15% share of the critic weights: main 0.806 (was 1), short goal 0.194, long goal 0.25, seek 0.04
+	// -> 62.5 / 15 / 19.4 / 3.1%. Restore copy from just before: build/checkpoints_pulsar3_fork_mix15. Off again: beta = 0.f, mainScale = 1.f.
+	// (An earlier 12.5% trial ran only 15.157B-15.182B, docs/EXPERIMENT_SHORT_GOAL_CRITIC.md.)
+	cfg.ppo.goalCriticShort.beta = 0.5f; // stage 1; stage 0 was 0.258f // stage 2; stage 0 was 0.258f // stage 1; stage 0 was 0.258f
+	cfg.ppo.goalCriticShort.mainScale = 0.5f; // main-critic anneal stage 1 (docs/GCO_CRITIC_ANNEAL_PLAN.md, 2026-12-02); stage 0 was 0.742f // main-critic anneal stage 2 (docs/GCO_CRITIC_ANNEAL_PLAN.md, 2026-12-02); stage 0 was 0.742f // main-critic anneal stage 1 (docs/GCO_CRITIC_ANNEAL_PLAN.md, 2026-12-02); stage 0 was 0.742f
+	// Long goal critic to a 25% share (2026-11-30, docs/LESSONS_SIM.md P14.A7): shares main 51.9 / short 20 / long 25 / seek 3.1%. Off: beta 0.25f, mainScale 0.742f.
+	cfg.ppo.goalCritic.beta = 0.25f;
 	cfg.checkpointFolder = "checkpoints_pulsar3";
 	cfg.metricsRunName = "pulsar3";
 	if (const char* s = std::getenv("GGL_SMOKE"); s && s[0] && std::string(s) != "0")
@@ -1479,8 +1556,50 @@ void StepCallback(Learner* learner, const std::vector<GameState>& states, Report
 
 				report.AddAvg("Player/Boost", player.boost);
 
+				// Dodge (flip) telemetry, 2026-12-01, MEASUREMENT ONLY (audit docs/reward_scenarios/CarEnergyPotential_FlipAudit_2026-12-01.md):
+				// does the energy potential push low-boost cars to flip for no reason? A dodge = hasFlipped turning on this step.
+				// Rate is per player-step (x1800 = per minute at tickSkip 4). The three boost buckets use the boost BEFORE the step, and each one
+				// averages the dodge flag over the steps spent in that bucket, so Under 10 against Over 50 shows the pull of low boost directly.
+				// Far From Ball Share, Speed Gain and On Ground Share average over dodge steps only.
+				const bool dodge = player.prev && player.hasFlipped && !player.prev->hasFlipped;
+				auto dodgeStats = [&](const std::string& pre) {
+					report.AddAvg(pre + "Dodge Rate", dodge);
+					if (player.prev) {
+						const char* bucket = player.prev->boost < 10 ? "Dodge Rate Boost Under 10" : (player.prev->boost < 50 ? "Dodge Rate Boost 10 to 50" : "Dodge Rate Boost Over 50");
+						report.AddAvg(pre + bucket, dodge);
+					}
+					if (dodge) {
+						report.AddAvg(pre + "Dodge Far From Ball Share", (state.ball.pos - player.pos).Length() > 1500.f);
+						report.AddAvg(pre + "Dodge Speed Gain", player.vel.Length() - player.prev->vel.Length());
+						report.AddAvg(pre + "Dodge On Ground Share", player.prev->isOnGround);
+					}
+				};
+				dodgeStats("Player/");
+				report.AddAvg("Player/Team Bump Rate", (float)player.eventState.teamBump); // teammate hits per player-step (2026-12-01, with TeammateBumpPenalty)
+
 				if (player.ballTouchedStep)
 					report.AddAvg("Player/Touch Height", state.ball.pos.z);
+
+				// The same player stats split by game mode (2026-11-29, user-directed): sections "Player 1v1" / "Player 2v2" / "Player 3v3"
+				// ("Player Uneven" for unequal teams). The totals above stay, and are the car-weighted mix of these.
+				{
+					int blue = 0, orange = 0;
+					for (const Player& other : state.players) (other.team == Team::BLUE ? blue : orange)++;
+					const std::string mode = std::string("Player ") + (blue != orange ? std::string("Uneven") : std::to_string(blue) + "v" + std::to_string(blue)) + "/";
+					report.AddAvg(mode + "In Air Ratio", !player.isOnGround);
+					report.AddAvg(mode + "Ball Touch Ratio", player.ballTouchedStep);
+					report.AddAvg(mode + "Demoed Ratio", player.isDemoed);
+					report.AddAvg(mode + "Speed", player.vel.Length());
+					report.AddAvg(mode + "Speed Towards Ball", RS_MAX(0, player.vel.Dot(dirToBall)));
+					report.AddAvg(mode + "Boost", player.boost);
+					report.AddAvg(mode + "Under 10 Boost Ratio", player.boost < 10);
+					if (player.ballTouchedStep)
+						report.AddAvg(mode + "Touch Height", state.ball.pos.z);
+					report.AddAvg(mode + "Aerial Touch Ratio", player.ballTouchedStep && !player.isOnGround && state.ball.pos.z > 400);
+					report.AddAvg(mode + "Demo Rate", (float)player.eventState.demo);
+					dodgeStats(mode);
+					report.AddAvg(mode + "Team Bump Rate", (float)player.eventState.teamBump);
+				}
 
 				// Tripwires for the reward stack: aerials emerging / demo farming
 				report.AddAvg("Player/Aerial Touch Ratio",
@@ -2581,7 +2700,7 @@ int main(int argc, char* argv[]) {
 		bool first = true;
 		for (auto& b : cfg.externalOpponent.bots) {
 			std::string n = std::filesystem::path(b.path).parent_path().filename().string();
-			if (b.kind == ExternalBotKind::NEXTO) n = "nexto"; else if (b.kind == ExternalBotKind::GALACTUS_V2) n = "galactus"; else if (b.kind == ExternalBotKind::CHRONOS_V2) n = "chronos"; else if (b.kind == ExternalBotKind::DICE) n = "dice"; else if (b.kind == ExternalBotKind::PULSAR2) n = "pulsar2";
+			if (b.kind == ExternalBotKind::NEXTO) n = "nexto"; else if (b.kind == ExternalBotKind::GALACTUS_V2) n = "galactus"; else if (b.kind == ExternalBotKind::CHRONOS_V2) n = "chronos"; else if (b.kind == ExternalBotKind::DICE) n = "dice"; else if (b.kind == ExternalBotKind::PULSAR2) n = "pulsar2"; else if (b.kind == ExternalBotKind::RIPPLE) n = "ripple"; else if (b.kind == ExternalBotKind::FURY) n = "fury";
 			std::cout << (first ? "" : ",") << "{\"name\":\"" << n << "\",\"serve\":" << (b.trainServe ? 1 : 0) << "}"; first = false;
 		}
 		std::cout << "]}" << std::endl;

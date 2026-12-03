@@ -13,10 +13,11 @@ namespace RLGC {
 	// Comparing energies (speed and height together) means falling pays nothing and climbing a wall is not penalised; comparing with
 	// the window's best means braking and dashing back to the old speed pays nothing. No cooldown: a dash that adds speed is paid
 	// however often it happens, and near the 2300 uu/s limit there is nothing left to gain.
+	// 2026-11-28 (user-directed): ball bonus raised from 25% to 40% (BALL_BONUS).
 	class WavedashGainReward : public Reward {
 	public:
 		static constexpr float FULL_GAIN = 500.f;   // uu/s of gain worth 1 (about one dodge impulse)
-		static constexpr float BALL_BONUS = 0.25f;
+		static constexpr float BALL_BONUS = 0.40f;
 		static constexpr float WINDOW_SECS = 1.0f;
 		static constexpr float GRAVITY = 650.f;
 

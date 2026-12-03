@@ -128,6 +128,10 @@ namespace GGL {
 		int64_t gauntletLastIter = 0; // totalIterations at the last run
 		// Runs the gauntlet if it is due and writes its Gauntlet/* keys into `report`. Barrier zone only (no collection worker).
 		void RunGauntlet(Report& report);
+		// The seeded random-start series (config.gauntlet.randomEveryIterations): its own arenas, its own cadence and log (GAUNTLET_RANDOM_LOG.jsonl), Report keys GauntletRandom/*.
+		std::shared_ptr<struct GauntletEval> gauntletRandom;
+		int64_t gauntletRandomLastIter = 0;
+		void RunGauntletRandom(Report& report);
 
 		// Exploiter stack (docs/EXPLOITERS.md; opaque here like the members above). exploiterRun: this process is an
 		// exploiter run (config.exploiter) - its frozen opponents and eval arenas. exploiterPool: this is the main run

@@ -120,7 +120,7 @@ TEST(WavedashGain_falling_is_not_a_gain_and_climbing_is_not_a_loss) {
 	CHECK_NEAR(Total(Play(climb)), expected, 0.01f);
 }
 
-TEST(WavedashGain_ball_aim_adds_up_to_a_quarter) {
+TEST(WavedashGain_ball_aim_adds_up_to_two_fifths) {
 	std::vector<Frame> f;
 	Repeat(f, Ground(1200), 5);
 	f.push_back(Dodge(1450));
@@ -129,7 +129,7 @@ TEST(WavedashGain_ball_aim_adds_up_to_a_quarter) {
 	float toward = Total(Play(f, Vec(0, 3000, 17)));
 	float sideways = Total(Play(f, Vec(3000, 0, 17)));
 	CHECK_NEAR(away, 0.5f, 0.01f);
-	CHECK_NEAR(toward, 0.5f * 1.25f, 0.01f);
+	CHECK_NEAR(toward, 0.5f * 1.40f, 0.01f);
 	CHECK_NEAR(sideways, away, 0.01f);
 }
 

@@ -11,6 +11,8 @@ namespace GGL {
 			states, actions, logProbs, targetValues,
 			// Secondary goal-only critic value targets (undefined unless goalCritic.enabled)
 			goalTargetValues,
+			// Watch-only short-horizon goal critic targets (undefined unless goalCriticShort.enabled)
+			goalShortTargetValues,
 			actionMasks,
 			// Reachability aux-training data (undefined when reachability is disabled)
 			carHerGoals, ballHerGoals, ballMovedMask,

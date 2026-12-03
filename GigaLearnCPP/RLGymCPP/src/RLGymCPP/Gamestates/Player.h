@@ -6,6 +6,7 @@ namespace RLGC {
 	struct PlayerEventState {
 		bool goal, save, assist, shot, shotPass, bump, bumped, demo, demoed;
 		bool shotVerified; // a shot whose credited shooter was also the last car to touch the ball (GameEventTracker verified-shot event)
+		bool teamBump, teamBumped; // 2026-12-01: this car bumped / was bumped by a TEAMMATE (never a demo; enemy hits stay in bump/bumped)
 
 		PlayerEventState() {
 			memset(this, 0, sizeof(*this));

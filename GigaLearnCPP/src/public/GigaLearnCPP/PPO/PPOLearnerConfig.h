@@ -306,6 +306,19 @@ namespace GGL {
 
 		ReachabilityConfig reachability;
 		GoalCriticConfig goalCritic;
+		// WATCH-ONLY short-horizon goal critic (2026-11-28): the same goal channel as goalCritic (+1 scored / -1 conceded) at the MAIN
+		// critic's gamma (gaeGamma). Its own head reads a DETACHED copy of the value body, so it never changes the trunk, the critic
+		// trunk or the policy, and it is never blended into the advantage. Needs goalCritic.enabled (it shares that channel and takes
+		// its model settings except layerSizes).
+		struct GoalCriticShortConfig {
+			bool enabled = false;
+			float lr = 1.5e-4f;
+			std::vector<int> layerSizes = { 1280, 1280 };
+			// Policy influence (2026-11-28; Util/CriticMix.h). beta = 0 is watch-only. Above 0 the short advantage is added with std = beta x the
+			// dense advantage std, and the MAIN critic's advantage is weighted by mainScale. Neither changes any critic's training target.
+			float beta = 0.f;
+			float mainScale = 1.f;
+		} goalCriticShort;
 
 		// HEADROOM — the composition critic (2026-07-24; validated offline in
 		// rltest/OVERNIGHT_LOG.md: iso-compute ~2x air-touch vs vanilla PPO, SPS 0.99).
