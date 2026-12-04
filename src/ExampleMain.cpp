@@ -24,6 +24,8 @@
 #include <RLGymCPP/Rewards/OffsidePenalty.h>
 #include <RLGymCPP/Rewards/TooFarFromTheBallPenalty.h>
 #include <RLGymCPP/Rewards/TeammateSpacingPenalty.h>
+#include <RLGymCPP/Rewards/SupportingPlayerBoostMaintenanceReward.h>
+#include <RLGymCPP/Rewards/BoostStealReward.h>
 #include <RLGymCPP/Rewards/Events/TeammateBumpPenalty.h>
 #include <RLGymCPP/Rewards/GoalSpeedReward.h>
 #include <RLGymCPP/Rewards/TouchBallToGoalAccelReward.h>
@@ -231,14 +233,14 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 		// 2026-11-24 (user-directed, from memory of the weights): OffensiveDemo 75, VerifiedShot 25, ConsecutiveAirTouch 60, WallJumpToBall 15 added to the Pulsar3 stack.
 		{ new ZeroSumReward(new OffensiveDemoReward(), TEAM_SPIRIT), 100.f }, /* 2026-11-27 user-directed: 75 -> 100 */
 		{ new ZeroSumReward(new BallProximityPotentialReward(gamma), TEAM_SPIRIT), 4.f },
-		{ new ZeroSumReward(new GuardedPickupBoostReward(), TEAM_SPIRIT), 10.f }, // 6 -> 8 on 2026-11-27, 8 -> 10 on 2026-11-29 (user-directed)
+		{ new ZeroSumReward(new GuardedPickupBoostReward(), TEAM_SPIRIT), 15.f }, // 2026-12-03 user-directed: 10 -> 15 (revert: 10.f); 6 -> 8 on 2026-11-27, 8 -> 10 on 2026-11-29 (user-directed)
 		{ new ZeroSumReward(new AerialTouchReward(), TEAM_SPIRIT), 30.f }, /* 2026-11-28 user-directed: 120 -> 90; 2026-11-29: 90 -> 60; 2026-12-01: 60 -> 30 */
 		{ new ZeroSumReward(new AirInterceptPotentialReward(gamma), TEAM_SPIRIT), 50.f }, /* 2026-11-29 user-directed: 75 -> 50 */
 		{ new ZeroSumReward(new ConsecutiveAirTouchReward(gamma), TEAM_SPIRIT), 60.f }, /* 2026-11-27 user-directed: 60 -> 120; 2026-11-28: 120 -> 90; 2026-11-29: 90 -> 60 */
 		{ new ZeroSumReward(new WallJumpToBallReward(gamma), TEAM_SPIRIT), 15.f },
 		{ new ZeroSumReward(new OpposedSaveReward(), TEAM_SPIRIT), 25.f },
 		{ new ZeroSumReward(new VerifiedShotReward(), TEAM_SPIRIT), 25.f },
-		{ new ZeroSumReward(new CarEnergyPotentialReward(gamma, 1.5f, /*linearBoost=*/true), 0.2f /* own team spirit: 80% own car, not TEAM_SPIRIT */), 35.f }, /* 2026-12-02 user-directed after the flip audit: stored boost is LINEAR (boost/100) at scale 1.5 instead of sqrt at 2.0 (revert: gamma, 2.0f); 2026-12-01 user-directed: team spirit 0.6 -> 0.2 for this term only; 2026-12-01 user-directed: boost inside the potential 1.5 -> 2.0;2026-11-29 user-directed: weight 25 -> 35 (about 11:4x); boost inside the potential x1.5; 2026-11-28: 32 -> 75, then 75 -> 25 */ // 75 -> 25 on 2026-11-26, 25 -> 50 later that night, 50 -> 32 on 2026-11-27 for about a 40% reward share (all user-directed)
+		{ new ZeroSumReward(new CarEnergyPotentialReward(gamma, 1.5f, /*linearBoost=*/true), 0.2f /* own team spirit: 80% own car, not TEAM_SPIRIT */), 25.f }, /* 2026-12-03 user-directed: weight 35 -> 25 (docs/CAR_ENERGY_TRIM.md; revert: 35.f); 2026-12-02 user-directed after the flip audit: stored boost is LINEAR (boost/100) at scale 1.5 instead of sqrt at 2.0 (revert: gamma, 2.0f); 2026-12-01 user-directed: team spirit 0.6 -> 0.2 for this term only; 2026-12-01 user-directed: boost inside the potential 1.5 -> 2.0;2026-11-29 user-directed: weight 25 -> 35 (about 11:4x); boost inside the potential x1.5; 2026-11-28: 32 -> 75, then 75 -> 25 */ // 75 -> 25 on 2026-11-26, 25 -> 50 later that night, 50 -> 32 on 2026-11-27 for about a 40% reward share (all user-directed)
 		{ new TimeCostReward(), 0.01f * stepScale },
 		{ new ZeroSumReward(new TeamPressureReward(), TEAM_SPIRIT), 0.2f * stepScale }, /* 2026-11-27 user-directed: 0.15 -> 0.2 (0.1 per step at 30 Hz) */
 		// 2026-11-25 (user-directed) KickoffRaceReward (ZeroSum, 60) removed: its 45-step window is 1.5 s at 30 Hz and the earliest kickoff touch comes later, so it paid nothing.
@@ -253,6 +255,9 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 		{ new ZeroSumReward(new GoalSpeedReward(), TEAM_SPIRIT), 75.f },
 		// 2026-11-28 (user-directed): scorer +150 / conceder -127.5 (concedeScale -0.85) again; weight stays 150. Not zero-sum: each goal nets +22.5 per pair.
 		// Revert: GoalReward() restores the exact +-150.
+		// 2026-12-03 user-directed, with the audit fixes (user: "fix both first"): docs/reward_scenarios/BoostRewards_2026-12-03.md. Revert: delete both lines.
+		{ new ZeroSumReward(new SupportingPlayerBoostMaintenanceReward(), TEAM_SPIRIT), 0.75f }, /* 2026-12-04 user-directed: 0.5 -> 0.75 (+50%; revert: 0.5f); 2026-12-03: 1 -> 0.5 before first run */
+		{ new BoostStealReward(), 45.f }, /* 2026-12-04 user-directed: 30 -> 45 (+50%; revert: 30.f) */
 		{ new GoalReward(-0.85f), 150 }
 	};
 	// WAVEDASH REWARDS REMOVED from Pulsar3 (user-directed 2026-11-29): both weights are 0, and a zero weight is not added (so no reward-share

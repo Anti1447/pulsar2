@@ -538,3 +538,18 @@ It ran the old checkpoints_6.1 lineage for ~1.5 min before I caught it (wrote on
 - 2026-12-03 about 10:51, 30.339B: serve tilt (6/2) REVERTED by the user after about 350M steps: no gain vs the hard three, Nexto 1v1 guard breached (71.2 vs floor 71.8). Prediction not met so far; early stop, so not conclusive. Equal 4% split restored.
 
 - 2026-12-03 ~14:45 (30.9B): bot retirement line 75/65 -> 80/70 (user, on recommendation). Nexto pooled 1B 72.2 / 71.5 / 52.5 kickoff, about 63 / 64 / 43 random-start; no bot had been retired.
+
+- 2026-12-03 15:35 measurement (docs/SITUATION_DIAG.md, 30.900B): no situation is weak in two or more modes against six outside bots relative to self-play, so situation-targeted resets are not supported. One-mode leads: 1v1 low boost, 2v2 defending, 3v3 attacking. A first role-mirrored gap measure was flawed (zero-sum outcomes cannot separate attack from defence); caught on a smoke run, replaced by a self-play par.
+
+- 2026-12-03 15:43, 31.044B, P3 attempt APPLIED: car energy weight 35 -> 25 (user, plain cut). Predictions and guards written before the restart in docs/CAR_ENERGY_TRIM.md (baseline share 48.8%, five bots 36.9 / 31.8 / 21.8, speed to ball 578 / 556 / 491, boost 31.3 / 28.1 / 23.2). Guards at 31.35B, score at 32.05B.
+- 2026-12-03 17:44, 31.344B, car energy 35->25 guard read: all clear (five bots 38.7 / 32.9 / 23.6, speed to ball 99.5-100%, boost up 0.6-1.3, share 40.8%, goal 14.6%). Score at 32.05B.
+- 2026-12-03 about 22:00, 31.939B: PAUSED by the user, packaged Pulsar3 v1.0.19. Car energy trim interim (0.9B, not the formal score): five-bot kickoff last 20 +0.7 / +2.4 / +3.0, random-start last 10 +1.1 / +1.3 / +3.2 vs baseline, no guard broken; aerial dip about 10% recovered by itself. Formal score still due at 32.05B.
+- 2026-12-03 about 23:15, zero-boost diagnostic (docs/ZERO_BOOST_DIAG.md, ckpt 31939434415, measurement only): 'stop playing' not reproduced; at exactly 0 boost Pulsar3 jumps much more (3v3 0.55 -> 0.86/s, air 39 -> 50%; Nexto does not); 3v3 vs Nexto with all cars starting empty 26-39 vs 54-20 normal.
+- 2026-12-03 about 23:55, pad pickup diagnostic (docs/PAD_PICKUP_DIAG.md): vs Nexto in 3v3 Pulsar3 empty 33% vs 11%, small pads 9.1 vs 12.7/min, big 2.6 vs 4.5/min, drive-by taken 61 vs 76%; 1v1 small pads level. Measurement only.
+- 2026-12-03 about 00:00: staged pickup 15 + two user-supplied boost rewards, not yet run (docs/reward_scenarios/BoostRewards_2026-12-03.md); car energy trim formal score at 32.05B still unread.
+- 2026-12-04 00:01: boost changes live from 31.939B (pickup 15, support 0.5 ZeroSum, steal 30), result pending at 32.24B; car energy trim closed on its interim read (passed).
+- 2026-12-04 01:26: boost weights +50% (support 0.75, steal 45) at 32.166B before the planned 32.24B read; first weights interim: team boost +0.3/0.0, no guard broken. Read at 32.47B.
+- 2026-12-04: boost rewards read at 32.50B: predictions on boost and pad pickup NOT met (1v1 time empty worse); a higher boost-pickup / hold reward stack did not raise held boost in 0.56B. Revert proposed.
+- 2026-12-04: back-to-back PadPickupDiag runs on CPU (nice -n 19, torch set to 8 threads) nearly stalled the live trainer for about 10 min (about 1M steps instead of about 35M). Run one at a time, lower the thread count in the test, or wait for a pause.
+- 2026-12-04: do not recommend revert/keep from a single 15-minute window or a 2-checkpoint behaviour test; the boost-change reads flipped between 32.48B and 32.82B. Fix the read points and the recommendation rule in advance.
+- 2026-12-04 07:10: user kept the boost changes; at 33.0B team results at or above baseline, boost goal not met.

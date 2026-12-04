@@ -30,7 +30,8 @@ TEST(CarEnergySplit_policy_rollout) {
 	for (const char* path : { "collision_meshes", "../collision_meshes", "build/collision_meshes" })
 		if (std::filesystem::exists(std::filesystem::path(path) / "soccar")) { RocketSim::Init(path); break; }
 	const int arenas = 128, steps = 3600;
-	const float gamma = 0.99846f, weight = 75.f, KE_NORM = 0.5f * 2300.f * 2300.f;
+	static bool s_linear; s_linear = std::getenv("GGL_ENERGY_LINEAR") != nullptr; // 2026-12-03: the live formula (linear boost at scale 1.5), weight 35
+	const float gamma = 0.99846f, weight = s_linear ? 35.f : 75.f, KE_NORM = 0.5f * 2300.f * 2300.f;
 
 	EnvSetConfig cfg = {};
 	cfg.numArenas = arenas;
@@ -48,7 +49,7 @@ TEST(CarEnergySplit_policy_rollout) {
 			{ new BallNearCarState(600, 900), 0.1875f }, { new AirDrillState(), 0.1875f }, { new AirPlayState(), 0.1875f },
 			{ new KickoffState(), 0.25f }, { new RandomState(true, true, false), 0.1875f } });
 		r.terminalConditions = { new NoTouchCondition(20), new GoalScoreCondition() };
-		r.rewards = { { new CarEnergyPotentialReward(0.99846f), 1.f } };
+		r.rewards = { { s_linear ? new CarEnergyPotentialReward(0.99846f, 1.5f, true) : new CarEnergyPotentialReward(0.99846f), 1.f } };
 		return r;
 	};
 	EnvSet env(cfg);
@@ -59,14 +60,14 @@ TEST(CarEnergySplit_policy_rollout) {
 	auto speed = [](const Player& p) { return 0.5f * p.vel.LengthSq() / (0.5f * 2300.f * 2300.f); };
 	auto linearSpeed = [](const Player& p) { return p.vel.Length() / 2300.f; };
 	auto height = [=](const Player& p) { return 650.f * RS_MAX(0.f, p.pos.z - 17.f) / KE_NORM; };
-	auto boost = [](const Player& p) { return (sqrtf(0.01f * p.boost + 0.01f) - 0.1f) / 0.905f; };
+	auto boost = [](const Player& p) { return s_linear ? 1.5f * p.boost * 0.01f : (sqrtf(0.01f * p.boost + 0.01f) - 0.1f) / 0.905f; };
 
 	const int n = env.state.numPlayers;
 	// formula variants: weights of (speed^2, linear speed, height, boost)
 	struct Variant { const char* name; float sq, lin, h, b; };
 	const Variant variants[] = { { "current", 1, 0, 1, 1 }, { "A_boost0.4", 1, 0, 1, 0.4f }, { "B_linear_speed", 0, 1, 1, 1 },
-		{ "A+B", 0, 1, 1, 0.4f }, { "D_height0.5", 1, 0, 0.5f, 1 } };
-	const int V = 5;
+		{ "A+B", 0, 1, 1, 0.4f }, { "D_height0.5", 1, 0, 0.5f, 1 }, { "E_keepboost1.4", 1, 0, 1, 1.4f } };
+	const int V = 6;
 	double absPart[3] = {}, netPart[3] = {}, absOwn[V] = {}, absZeroSum[V] = {}, sqOwn = 0, sqOpp = 0, sqMirror = 0;
 	double boostGain = 0, boostSpend = 0, keSlow = 0, keFast = 0, maxCheck = 0, sumPhi = 0, sumSpeed = 0, sumBoost = 0, sumZ = 0;
 	int64_t decisions = 0, pairs = 0, pickups = 0;
