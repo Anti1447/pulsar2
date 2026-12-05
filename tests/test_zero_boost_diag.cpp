@@ -46,10 +46,15 @@ TEST(ZeroBoostDiag) {
 	const torch::Device cpu(torch::kCPU);
 	GGLBotOpponent ours(GGLBotKind::PULSAR2, ckpt, cpu);
 
-	// rule: which team is held (0 none, 1 ours, 2 all), the level it is held at, and whether it is only set at the start
-	struct Cond { const char* name; int who; float level; bool startOnly; };
-	const Cond conds[] = { { "normal boost", 0, 0, false }, { "all held at 0", 2, 0, false }, { "all start at 0", 2, 0, true },
-		{ "only Pulsar3 team held at 0", 1, 0, false }, { "all held at 12", 2, 12, false }, { "all held at 50", 2, 50, false } };
+	// rule: the level Pulsar3's team and the other team are held at (-1 = left alone), and whether it is only set at the start
+	struct Cond { const char* name; float us, them; bool startOnly; };
+	const Cond conds[] = { { "normal boost", -1, -1, false }, { "all held at 0", 0, 0, false }, { "all start at 0", 0, 0, true },
+		{ "only Pulsar3 team held at 0", 0, -1, false }, { "all held at 12", 12, 12, false }, { "all held at 50", 50, 50, false },
+		// 2026-12-04 (user): "panics when the opponents have boost while pulsar3's team is very low"; last one is the mirror control
+		{ "Pulsar3 held at 0, other held at 100", 0, 100, false }, { "Pulsar3 held at 12, other held at 100", 12, 100, false },
+		{ "Pulsar3 starts at 0, other starts at 100", 0, 100, true }, { "Pulsar3 held at 100, other held at 0", 100, 0, false } };
+	// GGL_ZB_CONDS: comma list of condition indices (default all)
+	const std::string pick = "," + envs("GGL_ZB_CONDS", "0,1,2,3,4,5,6,7,8,9") + ",";
 
 	for (char mc : modes) {
 		static int s_team; s_team = mc - '0';
@@ -78,6 +83,7 @@ TEST(ZeroBoostDiag) {
 			else continue;
 
 			for (const Cond& c : conds) {
+				if (pick.find("," + std::to_string(&c - conds) + ",") == std::string::npos) continue;
 				ours.temperature = bot->temperature = 0.f;
 				for (int i = 0; i < games; i++)
 					env.stateSetters[i] = { (StateSetter*)new SeededPairState(7100, i) };
@@ -94,16 +100,16 @@ TEST(ZeroBoostDiag) {
 
 				auto hold = [&](EnvSet& e, int a) {
 					const int usTeam = a % 2;
-					int p = 0;
 					for (Car* car : e.arenas[a]->_cars) {
-						if (c.who == 2 || (c.who == 1 && (int)car->team == usTeam)) {
-							CarState cs = car->GetState();
-							if (fabsf(cs.boost - c.level) > 0.01f) { cs.boost = c.level; car->SetState(cs); }
-						}
+						const float level = (int)car->team == usTeam ? c.us : c.them;
+						if (level < 0) continue;
+						CarState cs = car->GetState();
+						if (fabsf(cs.boost - level) > 0.01f) { cs.boost = level; car->SetState(cs); }
 					}
-					for (Player& pl : e.state.gameStates[a].players)
-						if (c.who == 2 || (c.who == 1 && (int)pl.team == usTeam)) pl.boost = c.level;
-					(void)p;
+					for (Player& pl : e.state.gameStates[a].players) {
+						const float level = (int)pl.team == usTeam ? c.us : c.them;
+						if (level >= 0) pl.boost = level;
+					}
 				};
 
 				MatchConfig m; m.playersPerTeam = s_team; m.maxSeconds = seconds; m.alternateSides = true;
@@ -116,7 +122,7 @@ TEST(ZeroBoostDiag) {
 						const int st = ++steps[a];
 						if (e.state.terminals[a] || st >= maxSteps) { done[a] = 1; continue; }
 						// the first step has already run from the setter's boost, so the hold applies from here on (start-only: once)
-						if (c.who && (!c.startOnly || st == 1)) hold(e, a);
+						if ((c.us >= 0 || c.them >= 0) && (!c.startOnly || st == 1)) hold(e, a);
 						if (st <= 15) continue; // first half second: starts are still the setter's
 						const int usTeam = a % 2;
 						double best[2] = { -1e9, -1e9 }, nd[2] = { 1e9, 1e9 };

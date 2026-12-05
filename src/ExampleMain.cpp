@@ -68,6 +68,7 @@
 #include <RLGymCPP/StateSetters/WallSetupState.h>
 #include <RLGymCPP/StateSetters/NearGoalState.h>
 #include <RLGymCPP/StateSetters/CombinedState.h>
+#include <RLGymCPP/StateSetters/ZeroBoostState.h>
 #include <RLGymCPP/ActionParsers/DefaultAction.h>
 
 using namespace GGL; // GigaLearn
@@ -130,7 +131,8 @@ static constexpr int MAX_PLAYERS_PER_TEAM = 3;
 static constexpr float PHASE_B_FRAC_2V2 = 0.3333f;
 // 2026-12-01 (user-directed): 3v3 0.3333 -> 0.3833, taken from 1v1 (the remainder: 0.3333 -> 0.2834). About 291 1v1 / 341 2v2 / 392 3v3 at 1024 games. Revert: 0.3333f.
 // 2026-12-02 (user-directed): 3v3 0.3833 -> 0.4333, taken from 1v1 (remainder 0.2834 -> 0.2334). About 239 1v1 / 341 2v2 / 444 3v3 at 1024 games. Revert: 0.3833f.
-static constexpr float PHASE_B_FRAC_3V3 = 0.4333f;
+// 2026-12-05 (user-approved arena step): 3v3 0.4333 -> 0.3833, back to 1v1 (remainder 0.2334 -> 0.2834). About 291 1v1 / 341 2v2 / 392 3v3 at 1024 games. Revert: 0.4333f.
+static constexpr float PHASE_B_FRAC_3V3 = 0.3833f;
 
 // AUTOMATIC PHASE-B TRIGGER ("once 1v1 performs decently", made mechanical): when
 // Rating/1v1 posts PHASE_B_TRIGGER_STREAK consecutive skill-tracker evals at or above
@@ -226,6 +228,11 @@ static float TEAM_SPIRIT = 0.3f;
 constexpr bool g_Pulsar3FlipChain = false;
 
 std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
+	// 2026-12-04 (user-approved, docs/reward_scenarios/KickoffRewards_2026-12-04.md): KickoffOutcome's contested gate OFF in Pulsar3. With it, a side that hung
+	// back while the other went paid nothing and was spared the standoff charge, and going alone earned 0 (self-play 1v1 kickoffs touched within 3.5 s: 9% at
+	// 34.37B). Now any first touch is scored by its result 2 s later. Revert: delete these two lines and pass no config (contestDistUU 1500).
+	KickoffOutcomeReward::Config kickoffOutcomeCfg;
+	kickoffOutcomeCfg.contestDistUU = 1e9f;
 	std::vector<WeightedReward> rewards = {
 		{ new BallToGoalPotentialReward(gamma), 75.f },
 		{ new ZeroSumReward(new TouchAccelReward(), TEAM_SPIRIT), 10.f },
@@ -240,11 +247,16 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 		{ new ZeroSumReward(new WallJumpToBallReward(gamma), TEAM_SPIRIT), 15.f },
 		{ new ZeroSumReward(new OpposedSaveReward(), TEAM_SPIRIT), 25.f },
 		{ new ZeroSumReward(new VerifiedShotReward(), TEAM_SPIRIT), 25.f },
-		{ new ZeroSumReward(new CarEnergyPotentialReward(gamma, 1.5f, /*linearBoost=*/true), 0.2f /* own team spirit: 80% own car, not TEAM_SPIRIT */), 25.f }, /* 2026-12-03 user-directed: weight 35 -> 25 (docs/CAR_ENERGY_TRIM.md; revert: 35.f); 2026-12-02 user-directed after the flip audit: stored boost is LINEAR (boost/100) at scale 1.5 instead of sqrt at 2.0 (revert: gamma, 2.0f); 2026-12-01 user-directed: team spirit 0.6 -> 0.2 for this term only; 2026-12-01 user-directed: boost inside the potential 1.5 -> 2.0;2026-11-29 user-directed: weight 25 -> 35 (about 11:4x); boost inside the potential x1.5; 2026-11-28: 32 -> 75, then 75 -> 25 */ // 75 -> 25 on 2026-11-26, 25 -> 50 later that night, 50 -> 32 on 2026-11-27 for about a 40% reward share (all user-directed)
+		// 2026-12-04 user-directed: car energy SPLIT into motion (speed + height, weight 20) and stored boost (BoostPotentialReward, weight 30 = the old 20 x 1.5).
+		// Together they equal the former single term exactly (same wrapper, same spirit); the point is separate weights and share panels.
+		// Revert: replace both lines with { new ZeroSumReward(new CarEnergyPotentialReward(gamma, 1.5f, true), 0.2f), 20.f }.
+		// 2026-12-04 user-approved: MOTION weight 20 -> 15 (stored boost stays 30). Revert: 20.f. Score: docs/CAR_ENERGY_TRIM.md. 2026-12-05 user decided to keep 15.
+		{ new ZeroSumReward(new CarEnergyPotentialReward(gamma, 0.f, /*linearBoost=*/true), 0.2f /* own team spirit: 80% own car, not TEAM_SPIRIT */), 15.f }, /* 2026-12-04 user-directed: weight 25 -> 20 (docs/CAR_ENERGY_TRIM.md; revert: 25.f); 2026-12-03 user-directed: weight 35 -> 25 (docs/CAR_ENERGY_TRIM.md; revert: 35.f); 2026-12-02 user-directed after the flip audit: stored boost is LINEAR (boost/100) at scale 1.5 instead of sqrt at 2.0 (revert: gamma, 2.0f); 2026-12-01 user-directed: team spirit 0.6 -> 0.2 for this term only; 2026-12-01 user-directed: boost inside the potential 1.5 -> 2.0;2026-11-29 user-directed: weight 25 -> 35 (about 11:4x); boost inside the potential x1.5; 2026-11-28: 32 -> 75, then 75 -> 25 */ // 75 -> 25 on 2026-11-26, 25 -> 50 later that night, 50 -> 32 on 2026-11-27 for about a 40% reward share (all user-directed)
+		{ new ZeroSumReward(new BoostPotentialReward(gamma, /*linearBoost=*/true), 0.2f), 30.f },
 		{ new TimeCostReward(), 0.01f * stepScale },
 		{ new ZeroSumReward(new TeamPressureReward(), TEAM_SPIRIT), 0.2f * stepScale }, /* 2026-11-27 user-directed: 0.15 -> 0.2 (0.1 per step at 30 Hz) */
 		// 2026-11-25 (user-directed) KickoffRaceReward (ZeroSum, 60) removed: its 45-step window is 1.5 s at 30 Hz and the earliest kickoff touch comes later, so it paid nothing.
-		{ new KickoffOutcomeReward(), 30.f },
+		{ new KickoffOutcomeReward(kickoffOutcomeCfg), 30.f },
 		{ new OffsidePenalty(), 0.15f * stepScale }, /* 2026-11-27 user-directed: 0.1 -> 0.15 (0.075 per step at 30 Hz) */
 		{ new TooFarFromTheBallPenalty(3000.f, 4000.f, 5000.f, 500.f), 0.2f * stepScale },
 		// TeammateSpacingPenalty removed 2026-11-29 (user-directed: suspected of keeping defenders from joining a save), RE-ADDED 2026-12-01 (user-directed) with the same
@@ -811,12 +823,17 @@ static EnvCreateResult MakeEnv(int playersPerTeam, bool practiceArena, int orang
 	const float kickoffShare = g_Pulsar3 ? 0.25f : 0.20f;
 	const float wallShare = (g_Pulsar3 && g_Pulsar3FlipChain) ? 0.125f : 0.f;
 	const float otherShare = (1.f - kickoffShare - wallShare) / 4.f;
+	// 2026-12-04 (user-directed, docs/ZERO_BOOST_RESET_PLAN.md): Pulsar3 only, 2v2 / 3v3 only, 27% of the BallNearCar and Random resets start with EVERY car at 0 boost
+	// (about 10% of team-mode resets). Revert: set zeroBoostChance to 0.f.
+	const float zeroBoostChance = 0.f; // removed 2026-12-04 (failed its 34.23B final read; user: remove after the 3v3 verdict). Was: g_Pulsar3 ? 0.27f : 0.f
+	// 2026-12-04 second slice (user-directed): a further 27% of the same resets start with one random team at 0 boost and the other at 100. Revert: 0.f.
+	const float oneSidedBoostChance = 0.f; // reverted 2026-12-04 14:00 (3v3 five-bot guard broke; user chose this lever). Was: g_Pulsar3 ? 0.27f : 0.f
 	result.stateSetter = new CombinedState({
 		// Ground touch bootstrap - the proven anti-freeze state
 		// 2026-11-11: Weight decreased 0.30 -> 0.25 (user-directed) to make room for AirPlayState (0.15 -> 0.20).
 		// 2026-11-13 (user-directed): DemoLaneState 0.10 added; carved from BallNearCar 0.25 -> 0.20 and RandomState 0.15 -> 0.10 (AirPlay, which was just raised, untouched).
 		// Revert: delete the DemoLane line, BallNearCar 0.25, Random 0.15.
-		{ new BallNearCarState(600, 900), otherShare },
+		{ new ZeroBoostState(new BallNearCarState(600, 900), zeroBoostChance, oneSidedBoostChance), otherShare },
 		// Aerial takeoff/climb-to-touch drill (the completion rung)
 		{ airDrill, otherShare },
 		// ADVANCED-AIR SEEDING (2026-07-20, user-directed): flip-reset-ready +
@@ -838,7 +855,7 @@ static EnvCreateResult MakeEnv(int playersPerTeam, bool practiceArena, int orang
 		{ new KickoffState(), kickoffShare },
 		// Sole source of chaotic/defensive/air-recovery states (bounds widened to corners/goal lines)
 		// 2026-11-13 (user-directed): DemoLaneState removed from the mix (header/test kept); its 0.10 went to RandomState 0.10 -> 0.20. BallNearCar stays 0.20.
-		{ new RandomState(true, true, false), otherShare },
+		{ new ZeroBoostState(new RandomState(true, true, false), zeroBoostChance, oneSidedBoostChance), otherShare },
 		// 2026-11-28: wall carry / wall pop / under-the-ball starts (weight 0 unless g_Pulsar3FlipChain)
 		{ new WallSetupState(), wallShare },
 	});

@@ -1,6 +1,7 @@
 #include <csignal>
 #include <cstdlib>
 #include "Learner.h"
+#include <RLGymCPP/StateSetters/ProbeBallState.h>
 
 #include <GigaLearnCPP/PPO/PPOLearner.h>
 #include <GigaLearnCPP/PPO/ExperienceBuffer.h>
@@ -1053,10 +1054,11 @@ constexpr const char* STATS_FILE_NAME = "RUNNING_STATS.json";
 bool GGL::Learner::BootSanityProbe() {
 	RG_NO_GRAD;
 
-	// Throwaway single arena driven manually (the main EnvSet is reserved for training).
-	// 3 kickoff episodes x 8s; a healthy policy touches the ball nearly every episode
-	// (median ~3.4s across every checkpoint ever tested); the 2026-07-13 scrambled
-	// checkpoint managed 1/10. Pass = touches in >= 2 of 3 episodes.
+	// Throwaway single arena driven manually (the main EnvSet is reserved for training). Rebuilt 2026-12-04: 10 episodes of 8 s from ProbeBallState starts
+	// (ball at rest away from the center, cars 800-2000 uu from it), pass = a touch in >= 6. The old version (3 self-play kickoffs) rejected healthy
+	// Pulsar3 checkpoints that declined the kickoff and cascaded to a new model. Calibration (tests/test_boot_probe_diag.cpp, 128 episodes): healthy
+	// 99-100% touched; uniform actions / redrawn weights / weights + 1 std noise 3-10%.
+	constexpr int PROBE_EPISODES = 10, PROBE_MIN_TOUCHED = 6;
 	EnvCreateResult res = envCreateFn(0);
 	Arena* arena = res.arena;
 
@@ -1064,8 +1066,8 @@ bool GGL::Learner::BootSanityProbe() {
 	int stepsPerEp = (int)(8 * 120 / RS_MAX(1, config.tickSkip));
 	int numPlayers = (int)arena->_cars.size();
 
-	for (int ep = 0; ep < 3; ep++) {
-		arena->ResetToRandomKickoff(ep);
+	for (int ep = 0; ep < PROBE_EPISODES; ep++) {
+		SetupProbeEpisode(arena, ep);
 		GameState gs = GameState(arena);
 		res.obsBuilder->Reset(gs);
 		auto actions = std::vector<Action>(numPlayers);
@@ -1115,8 +1117,8 @@ bool GGL::Learner::BootSanityProbe() {
 		delete wr.reward;
 	delete arena;
 
-	RG_LOG(" > Boot sanity probe: kickoff touches in " << touchedEpisodes << "/3 episodes");
-	return touchedEpisodes >= 2;
+	RG_LOG(" > Boot sanity probe: ball touched in " << touchedEpisodes << "/" << PROBE_EPISODES << " episodes");
+	return touchedEpisodes >= PROBE_MIN_TOUCHED;
 }
 
 // Golden archives, one per mode: "<prefix><rating>_<ts>". 1v1 keeps the original "best_r" name, which the loader's
@@ -1254,7 +1256,7 @@ void GGL::Learner::Load() {
 			} catch (...) {}
 			if (claimedRating >= config.bootSanityMinRating && !BootSanityProbe())
 				throw std::runtime_error("boot sanity probe failed: a policy rated "
-					+ std::to_string((int)claimedRating) + " cannot touch kickoff balls - "
+					+ std::to_string((int)claimedRating) + " cannot reach a nearby ball - "
 					"weights are likely scrambled (GPU-fault-era save)");
 		}
 	};

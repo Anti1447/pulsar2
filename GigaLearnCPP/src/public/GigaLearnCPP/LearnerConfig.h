@@ -330,8 +330,8 @@ namespace GGL {
 		float bestArchiveRatingMargin = 5.0f;
 		int64_t bestArchiveMinTsSpacing = 25'000'000;
 		// Boot sanity probe: after loading a checkpoint that CLAIMS competence (rating >=
-		// bootSanityMinRating), run a few kickoff episodes on a throwaway arena and require
-		// ball touches. A policy that can't touch kickoff balls is treated as corrupt and
+		// bootSanityMinRating), run short near-ball episodes on a throwaway arena (ProbeBallState) and require
+		// ball touches. A policy that can't reach a nearby ball is treated as corrupt and
 		// the loader falls back (healthy bots touch ~100% within ~4s; the incident's
 		// scrambled checkpoint managed 1/10). The rating floor keeps young/fresh runs
 		// (which legitimately can't kick off yet) exempt.
