@@ -41,9 +41,12 @@
 #include <RLGymCPP/Telemetry/CarryCatchTelemetry.h>
 #include <RLGymCPP/Telemetry/DemoTelemetry.h>
 #include <RLGymCPP/Telemetry/DemoFunnelTelemetry.h>
+#include <RLGymCPP/Telemetry/BoostFlowTelemetry.h>
 #include <RLGymCPP/Telemetry/WavedashChainTelemetry.h>
+#include <RLGymCPP/Telemetry/WavedashTickProbe.h>
 #include <RLGymCPP/TeamLayout.h>
 #include <RLGymCPP/Rewards/WavedashGainReward.h>
+#include <RLGymCPP/Rewards/WavedashChainReward.h>
 #include <RLGymCPP/StateSetters/DemoLaneState.h>
 #include <RLGymCPP/Rewards/PlayerBall/FlipResetTouchReward.h>
 #include <RLGymCPP/Rewards/PlayerBall/FlipResetAirTouchReward.h>
@@ -86,8 +89,9 @@ static float g_TrainGamma = TRAIN_GAMMA;      // what MakeEnv threads into Build
 // 2026-11-26 evening (user-directed): Pulsar3 pays WavedashGainReward (speed gained by the dodge, +25% toward the ball) at 20 instead of
 // the per-landing WavedashReward at 12. The CPU comparison run keeps the old one at 1 (and Rolv 0), as the RocketGPU trial does.
 static bool g_Pulsar3OldWavedash = false;
-static float g_Pulsar3WavedashWeight = 0.f; // 20 -> 15 on 2026-11-27, 15 -> 10 -> 7.5 -> 5 on 2026-11-28, removed 2026-11-29 (all user-directed)
+static float g_Pulsar3WavedashWeight = 2.f; // 20 -> 15 on 2026-11-27, 15 -> 10 -> 7.5 -> 5 on 2026-11-28, removed 2026-11-29, back at 2 on 2026-12-05, 3 on 2026-12-06, 2 again with the tick-level detector the same day (all user-directed)
 static float g_Pulsar3RolvWeight = 0.f;       // 5 -> removed 2026-11-29 (user-directed)
+static WavedashChainReward::AntiFarm WavedashChainAntiFarm() { WavedashChainReward::AntiFarm a; a.aimFloor = 0.25f; a.cooldownSecs = 4.f; return a; }
 static float g_RewardStepScale = 1.f;         // per-step reward terms (BuildRewards stepScale)
 static constexpr float PULSAR3_GAMMA = 0.99846f;       // 15 s half-life at 30 Hz: 0.5^(1/450)
 static constexpr float PULSAR3_GOAL_GAMMA = 0.9997f;   // ~77 s half-life at 30 Hz: 0.5^(1/2310)
@@ -237,7 +241,7 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 	std::vector<WeightedReward> rewards = {
 		{ new BallToGoalPotentialReward(gamma), 75.f },
 		{ new ZeroSumReward(new TouchAccelReward(), TEAM_SPIRIT), 10.f },
-		{ new ZeroSumReward(new DemoReward(), TEAM_SPIRIT), 75.f }, /* 2026-12-01 user-directed: 50 -> 75 (+50%); 2026-11-27 user-directed: 37.5 -> 50 */
+		{ new ZeroSumReward(new DemoReward(), TEAM_SPIRIT), 112.5f }, /* 2026-12-05 user-directed: 75 -> 112.5 (+50%; revert: 75.f); 2026-12-01 user-directed: 50 -> 75 (+50%); 2026-11-27 user-directed: 37.5 -> 50 */
 		// 2026-11-24 (user-directed, from memory of the weights): OffensiveDemo 75, VerifiedShot 25, ConsecutiveAirTouch 60, WallJumpToBall 15 added to the Pulsar3 stack.
 		{ new ZeroSumReward(new OffensiveDemoReward(), TEAM_SPIRIT), 100.f }, /* 2026-11-27 user-directed: 75 -> 100 */
 		{ new ZeroSumReward(new BallProximityPotentialReward(gamma), TEAM_SPIRIT), 4.f },
@@ -270,7 +274,11 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 		// Revert: GoalReward() restores the exact +-150.
 		// 2026-12-03 user-directed, with the audit fixes (user: "fix both first"): docs/reward_scenarios/BoostRewards_2026-12-03.md. Revert: delete both lines.
 		{ new ZeroSumReward(new SupportingPlayerBoostMaintenanceReward(), TEAM_SPIRIT), 0.75f }, /* 2026-12-04 user-directed: 0.5 -> 0.75 (+50%; revert: 0.5f); 2026-12-03: 1 -> 0.5 before first run */
-		{ new BoostStealReward(), 45.f }, /* 2026-12-04 user-directed: 30 -> 45 (+50%; revert: 30.f) */
+		{ new BoostStealReward(), 67.5f }, /* 2026-12-05 user-directed: 45 -> 67.5 (+50%; revert: 45.f); 2026-12-04 user-directed: 30 -> 45 (+50%) */
+		// 2026-12-05 (user-directed, "aim plus 4 s cooldown at weight 5"): pays link 2+ of a chain of productive wavedashes within 0.75 s
+		// (docs/reward_scenarios/WavedashChainReward_2026-12-05.md). Anti-farm: pay x (0.25 + 0.75 x cos to ball), and a new chain pays nothing
+		// within 4 s of the last paid link. Revert: delete this line (and the include), rebuild, restart; old binary build-uneven/switch/old56.
+		{ new ZeroSumReward(new WavedashChainReward(WavedashChainAntiFarm(), WavedashTickProbe::enabled), TEAM_SPIRIT), 5.f },
 		{ new GoalReward(-0.85f), 150 }
 	};
 	// WAVEDASH REWARDS REMOVED from Pulsar3 (user-directed 2026-11-29): both weights are 0, and a zero weight is not added (so no reward-share
@@ -278,7 +286,7 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 	if (g_Pulsar3RolvWeight > 0)
 		rewards.push_back({ new RolvWavedashReward(), g_Pulsar3RolvWeight });
 	if (g_Pulsar3WavedashWeight > 0)
-		rewards.push_back({ g_Pulsar3OldWavedash ? static_cast<Reward*>(new WavedashReward()) : static_cast<Reward*>(new WavedashGainReward()), g_Pulsar3WavedashWeight });
+		rewards.push_back({ g_Pulsar3OldWavedash ? static_cast<Reward*>(new WavedashReward()) : static_cast<Reward*>(new WavedashGainReward(WavedashTickProbe::enabled)), g_Pulsar3WavedashWeight });
 	if (g_Pulsar3FlipChain) {
 		// The two shaping terms convert their per-step amounts with the step time themselves: no stepScale.
 		rewards.push_back({ new ZeroSumReward(new FlipResetSetupReward(true), TEAM_SPIRIT), 15.f });
@@ -1451,6 +1459,9 @@ void StepCallback(Learner* learner, const std::vector<GameState>& states, Report
 			static std::vector<WavedashChainTelemetry::Arena> dashMem;
 			if (dashMem.size() != states.size()) dashMem.assign(states.size(), WavedashChainTelemetry::Arena());
 			dashMem[stateIdx].Step(state);
+			static std::vector<WavedashChainTelemetry::TickArena> tickDashMem;
+			if (tickDashMem.size() != states.size()) tickDashMem.assign(states.size(), WavedashChainTelemetry::TickArena());
+			tickDashMem[stateIdx].Step(state);
 			int blue = 0, orange = 0;
 			for (const Player& other : state.players) (other.team == Team::BLUE ? blue : orange)++;
 			const std::string mode = std::string("Player ") + (blue != orange ? std::string("Uneven") : std::to_string(blue) + "v" + std::to_string(blue)) + "/";
@@ -1461,6 +1472,34 @@ void StepCallback(Learner* learner, const std::vector<GameState>& states, Report
 				report.AddAvg(mode + "Productive Wavedashes per Min", dash.productive ? perMin : 0.f);
 				if (dash.chained >= 0) report.AddAvg(mode + "Wavedash Chain Share", (float)dash.chained);
 				if (dash.productiveChained >= 0) report.AddAvg(mode + "Productive Wavedash Chain Share", (float)dash.productiveChained);
+				// 2026-12-06: tick-level (120 Hz) count from EnvSet's per-tick probe, next to the 30 Hz count above.
+				if (WavedashTickProbe::enabled) {
+					report.AddAvg(mode + "Wavedashes per Min 120Hz", player.tickDodgeLandings * perMin);
+					if (player.tickDodgeLandings > 0) {
+						report.AddAvg(mode + "Wavedash Seen at 30Hz", dash.landed ? 1.f : 0.f);
+						const float g = player.tickDodgeGain / player.tickDodgeLandings;
+						report.AddAvg(mode + (dash.landed ? "Wavedash Gain Seen" : "Wavedash Gain Hidden"), g);
+					}
+					{ // 2026-12-06 mechanic probe (measurement only): tick-level counts next to what the 30 Hz step-level rules see
+						const std::string mp = mode + "Mech/";
+						const bool bigStep = player.ballTouchedStep && state.prev && (state.ball.vel - state.prev->ball.vel).Length() >= WavedashTickProbe::BIG_JUMP;
+						report.AddAvg(mp + "Touches per Min 120Hz", player.tickTouches * perMin);
+						report.AddAvg(mp + "Touch Steps per Min 30Hz", player.ballTouchedStep ? perMin : 0.f);
+						report.AddAvg(mp + "Big Jump Touches per Min 120Hz", player.tickBigJumpTouches * perMin);
+						report.AddAvg(mp + "Big Jump Touches per Min 30Hz", bigStep ? perMin : 0.f);
+						report.AddAvg(mp + "Flip Reset After Touch per Min 120Hz", player.tickResetAfterTouch * perMin);
+						report.AddAvg(mp + "Flip Reset After Touch per Min 30Hz", FlipResetTouchReward::ResetAfterTouch(player) ? perMin : 0.f);
+						report.AddAvg(mp + "Flip Reset Used Within 8 Ticks per Min", player.tickResetUsedFast * perMin);
+						report.AddAvg(mp + "Dodge Within 8 Ticks After Touch per Min", player.tickDodgeSoonAfterTouch * perMin);
+						report.AddAvg(mp + "Touch Then Dodge Same Step per Min", player.tickTouchThenDodge * perMin);
+						report.AddAvg(mp + "Dodge Then Touch Same Step per Min", player.tickDodgeThenTouch * perMin);
+						report.AddAvg(mp + "Dodges per Min 120Hz", player.tickDodgeStarts * perMin);
+					}
+					const auto tdash = tickDashMem[stateIdx].Get(player.carId);
+					report.AddAvg(mode + "Productive Wavedashes per Min 120Hz", tdash.productive ? perMin : 0.f);
+					if (tdash.chained >= 0) report.AddAvg(mode + "Wavedash Chain Share 120Hz", (float)tdash.chained);
+					if (tdash.productiveChained >= 0) report.AddAvg(mode + "Productive Wavedash Chain Share 120Hz", (float)tdash.productiveChained);
+				}
 			}
 		}
 
@@ -1635,6 +1674,12 @@ void StepCallback(Learner* learner, const std::vector<GameState>& states, Report
 					report.AddAvg(mode + "Speed Towards Ball", RS_MAX(0, player.vel.Dot(dirToBall)));
 					report.AddAvg(mode + "Boost", player.boost);
 					report.AddAvg(mode + "Under 10 Boost Ratio", player.boost < 10);
+					// 2026-12-05 (user-directed): boost per minute by mode. Collected / Used are per car; Team Boost Collected is that times the team size.
+					if (const auto flow = BoostFlowTelemetry::Step(player, state.deltaTime); flow.valid) {
+						report.AddAvg(mode + "Boost Collected per Min", flow.collectedPerMin);
+						report.AddAvg(mode + "Boost Used per Min", flow.usedPerMin);
+						report.AddAvg(mode + "Team Boost Collected per Min", flow.collectedPerMin * (player.team == Team::BLUE ? blue : orange));
+					}
 					if (player.ballTouchedStep)
 						report.AddAvg(mode + "Touch Height", state.ball.pos.z);
 					report.AddAvg(mode + "Aerial Touch Ratio", player.ballTouchedStep && !player.isOnGround && state.ball.pos.z > 400);
@@ -1677,6 +1722,7 @@ void StepCallback(Learner* learner, const std::vector<GameState>& states, Report
 }
 
 int main(int argc, char* argv[]) {
+	WavedashTickProbe::enabled = getenv("GGL_RENDER") == NULL; // 2026-12-06: tick-level wavedash count on every 4th arena (measurement only)
 	// Keep stdout live when it isn't a terminal (kept from the current codebase - a logging fix,
 	// not part of the regression). Under tools/run_trainer.sh stdout is a log file, so glibc
 	// block-buffers; unitbuf flushes after every insertion so --follow behaves like a terminal.

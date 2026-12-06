@@ -32,15 +32,17 @@ namespace RLGC {
 		};
 
 		WavedashChainReward() = default;
-		explicit WavedashChainReward(const AntiFarm& antiFarm) : anti(antiFarm) {}
+		explicit WavedashChainReward(const AntiFarm& antiFarm, bool useTick = false) : anti(antiFarm), useTick(useTick) {}
+		// useTick (2026-12-06): links come from the per-tick detector (Player::tickDash*, Telemetry/WavedashTickProbe.h), so a dodge that begins and
+		// lands inside one decision step counts, and the 0.75 s window is measured landing tick to landing tick. Legacy mode samples once per step.
 
 		virtual void Reset(const GameState& initialState) override {
-			gain.Reset(initialState);
+			if (!useTick) gain.Reset(initialState);
 			cars.clear();
 		}
 
 		virtual void PreStep(const GameState& state) override {
-			gain.PreStep(state);
+			if (!useTick) gain.PreStep(state);
 			for (const Player& p : state.players) {
 				Chain& c = cars[p.carId];
 				if (p.isDemoed || !p.prev) {
@@ -51,8 +53,15 @@ namespace RLGC {
 				c.pay = 0;
 				if (anti.budget > 0)
 					c.spent = RS_MAX(0.f, c.spent - anti.refillPerSec * state.deltaTime);
-				if (WavedashReward::Condition(p))
-					Land(c, p, state);
+				if (useTick) {
+					if (p.tickDodgeLandings > 0 && p.tickDashTick >= 0) {
+						// exact landing time: the step's start plus the landing tick (ticks are 1/120 s)
+						const float t = c.clock - state.deltaTime + (p.tickDashTick + 1) / 120.f;
+						Land(c, p, state, p.tickDashValue, p.tickDashAim, t, 0.5f / 120.f);
+					}
+				} else if (WavedashReward::Condition(p)) {
+					Land(c, p, state, gain.GetReward(p, state, false), AimOf(p, state), c.clock, state.deltaTime * 0.5f);
+				}
 				if (anti.touchWindowSecs > 0 && c.held > 0) {
 					if (c.clock - c.last > anti.touchWindowSecs + state.deltaTime * 0.5f) {
 						c.held = 0;
@@ -83,30 +92,32 @@ namespace RLGC {
 			int links = 0;
 		};
 
-		void Land(Chain& c, const Player& p, const GameState& state) {
-			const float value = gain.GetReward(p, state, false);
+		static float AimOf(const Player& p, const GameState& state) {
+			const Vec toBall = state.ball.pos - p.pos;
+			const float d = toBall.Length(), speed = p.vel.Length();
+			return (d > 1e-3f && speed > 1e-3f) ? RS_MAX(0.f, p.vel.Dot(toBall) / (d * speed)) : 0.f;
+		}
+
+		// time = landing time on the car's clock; slack = rounding allowance on the window
+		void Land(Chain& c, const Player& p, const GameState& state, float value, float aimCos, float time, float slack) {
 			if (value < MIN_VALUE) {
 				c.links = 0;
 				return;
 			}
-			// half a step of slack so float accumulation cannot move the boundary
-			const bool chained = c.links > 0 && c.clock - c.last <= WINDOW_SECS + state.deltaTime * 0.5f;
+			// slack so float accumulation cannot move the boundary
+			const bool chained = c.links > 0 && time - c.last <= WINDOW_SECS + slack;
 			c.links = chained ? c.links + 1 : 1;
-			c.last = c.clock;
+			c.last = time;
 			if (!chained)
-				c.muted = anti.cooldownSecs > 0 && c.lastPaid >= 0 && c.clock - c.lastPaid < anti.cooldownSecs;
+				c.muted = anti.cooldownSecs > 0 && c.lastPaid >= 0 && time - c.lastPaid < anti.cooldownSecs;
 			if (c.links < 2 || c.muted)
 				return;
 			float pay = value * RS_MIN(c.links - 1, MAX_MULT);
-			if (anti.aimFloor < 1) {
-				const Vec toBall = state.ball.pos - p.pos;
-				const float d = toBall.Length(), speed = p.vel.Length();
-				const float aim = (d > 1e-3f && speed > 1e-3f) ? RS_MAX(0.f, p.vel.Dot(toBall) / (d * speed)) : 0.f;
-				pay *= anti.aimFloor + (1 - anti.aimFloor) * aim;
-			}
+			if (anti.aimFloor < 1)
+				pay *= anti.aimFloor + (1 - anti.aimFloor) * aimCos;
 			if (pay <= 0)
 				return;
-			c.lastPaid = c.clock;
+			c.lastPaid = time;
 			if (anti.budget > 0) {
 				pay = RS_MIN(pay, RS_MAX(0.f, anti.budget - c.spent));
 				c.spent += pay;
@@ -118,6 +129,7 @@ namespace RLGC {
 		}
 
 		AntiFarm anti;
+		bool useTick = false;
 		WavedashGainReward gain;
 		std::unordered_map<uint32_t, Chain> cars;
 	};

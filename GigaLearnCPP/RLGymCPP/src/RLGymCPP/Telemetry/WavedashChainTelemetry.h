@@ -71,5 +71,59 @@ namespace RLGC {
 			WavedashGainReward gain;
 			std::unordered_map<uint32_t, Car> cars;
 		};
+
+		// 2026-12-06: the same measurements from the per-tick detector (Player::tickDash*), so a dodge that begins and lands inside one step counts
+		// and the window is exact. Call once per state of the arena, like Arena::Step.
+		class TickArena {
+		public:
+			void Step(const GameState& state) {
+				if (!state.prev)
+					cars.clear();
+				for (const Player& p : state.players) {
+					Car& c = cars[p.carId];
+					c.out = Out();
+					if (p.isDemoed) {
+						if (c.open >= 0) c.out.chained = 0;
+						if (c.openProductive >= 0) c.out.productiveChained = 0;
+						c.open = c.openProductive = -1;
+						continue;
+					}
+					if (!p.prev)
+						continue;
+					c.clock += state.deltaTime;
+					const float limit = WavedashChainReward::WINDOW_SECS + 0.5f / 120.f;
+					const bool landed = p.tickDodgeLandings > 0 && p.tickDashTick >= 0;
+					const float t = landed ? c.clock - state.deltaTime + (p.tickDashTick + 1) / 120.f : c.clock;
+					const bool productive = landed && p.tickDashValue >= WavedashChainReward::MIN_VALUE;
+					Resolve(c.open, c.out.chained, t, limit, landed, true);
+					Resolve(c.openProductive, c.out.productiveChained, t, limit, landed, productive);
+					c.out.landed = landed;
+					c.out.productive = productive;
+					if (landed) c.open = t;
+					if (productive) c.openProductive = t;
+				}
+			}
+
+			Out Get(uint32_t carId) const {
+				auto it = cars.find(carId);
+				return it == cars.end() ? Out() : it->second.out;
+			}
+
+		private:
+			static void Resolve(float& open, int& result, float t, float limit, bool landed, bool counts) {
+				if (open < 0)
+					return;
+				const bool late = t - open > limit;
+				if (!late && !landed)
+					return;
+				result = !late && counts;
+				open = -1;
+			}
+			struct Car {
+				float clock = 0, open = -1, openProductive = -1;
+				Out out;
+			};
+			std::unordered_map<uint32_t, Car> cars;
+		};
 	}
 }

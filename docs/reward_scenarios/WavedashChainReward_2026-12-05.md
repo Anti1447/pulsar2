@@ -96,3 +96,30 @@ All of them (and the chain count itself) are hidden state the policy and critic 
 `Wavedashes per Min`, `Productive Wavedashes per Min` (gain >= 100 uu/s), `Wavedash Chain Share` (a wavedash followed by the next within 0.75 s),
 `Productive Wavedash Chain Share`. Recording from the restart of 2026-12-05 18:47. Rate before that, from the older all-modes count
 (38.03-38.15B): median about 2.2 wavedashes per car-minute (approximate; opponent iterations inflate that count).
+
+## 9. Tick-level detector (2026-12-06, user-directed "Fix the detector")
+
+Why: the 30 Hz sampler sees 44-55% of dodge landings and misses the speed-adding ones (hidden +330 to +390 uu/s vs seen about -15; LESSONS_SIM.md 2026-12-06). The chain reward was not discovered at weights 5/10/15.
+
+Change: `WavedashTickProbe` (`Telemetry/WavedashTickProbe.h`) runs inside `EnvSet::StepSecondHalf` on EVERY arena (4 x Step(1); physics bit-identical, `tests/test_wavedash_tick_probe.cpp`) and applies the SAME WavedashGainReward rule per tick (reference energy = best of the 120 ticks before the dodge began; value at the landing tick). `WavedashGainReward(useTick)` pays `Player::tickDashValue`; `WavedashChainReward(af, useTick)` takes links from the same fields, with the 0.75 s window and the 4 s cooldown measured landing tick to landing tick (half-tick slack). The legacy 30 Hz mode is untouched and still used by viewers and the P2GPU mode. Single code copy of the formula: `WavedashTickProbe::Energy/Value`, called by `WavedashGainReward`.
+
+Weights: WavedashGain 3 -> 2 and chain 15 -> 5 for the first run of the new detector (more dashes now pay, and each hidden dash is worth up to 1.4). Chain anti-farm unchanged (aim floor 0.25, cooldown 4 s).
+
+Executed scenarios (suite 750/750):
+
+| Setup | Result | Verdict |
+|---|---|---|
+| 4 x Step(1) vs Step(4), 6 scripted runs | all car and ball fields identical | aligned |
+| Real car, 7 speeds x 9 jump holds x every grid dodge press (visible dashes) | tick value = 30 Hz value (within 0.08) | aligned |
+| Same scan, last-moment dodges | 30 Hz pays 0, tick pays mean 0.50 (8 cases) | hidden dashes now paid |
+| Two links 90 vs 91 ticks apart | chains / does not chain | aligned |
+| Weak (0.1) landing between two good ones | chain restarts, pays 0 | aligned |
+| Aim 0 with floor 0.25 | pay x 0.25 | aligned |
+| Cooldown 4 s: second chain 2 s later / 5 s later | unpaid / paid | aligned |
+| Telemetry TickArena, two landings 3 steps apart | 2 landed, 1 chained, 2 resolved | aligned |
+
+Not executed: a scripted chain of last-moment dodges on the real engine (whether chains of hidden dashes are reachable at decision-step grid timing is unproven; only single hidden dashes were driven).
+
+Farming probe: unchanged in kind. Paying hidden dashes raises the number of paid dashes roughly 2x, but the energy reference (best of the previous 1 s) still makes a dash pay only for speed it adds, so brake-wait-dash loops cost at least 1.5 s per payment; income ceiling at weight 2 and 5 is a few units per minute against Goal 150. Works against any opponent (individual one-sided positive). Watch ball touch % and speed to ball.
+
+Pre-registration for this run (from the restart, about 39.1B): health: WavedashGain share 0.1-3%, chain reward share 0.1-5% by +0.2B; `Productive Wavedash Chain Share 120Hz` rising from its first reading; guards unchanged (ball touch >=90% and speed to ball >=95% of baseline, five-bot kickoff not >3 under baseline). Revert: `WavedashTickProbe::enabled = false` is NOT enough (rewards would idle at zero); restore build-uneven/switch/old58 (30 Hz, weights 3/15) or old56 (no chain reward).

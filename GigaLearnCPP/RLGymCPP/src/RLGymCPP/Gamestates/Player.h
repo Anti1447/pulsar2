@@ -29,6 +29,18 @@ namespace RLGC {
 
 		Action prevAction = {};
 
+		// 2026-12-06 (measurement only, Telemetry/WavedashTickProbe.h): dodge landings seen on EVERY tick of the step (120 Hz) and the speed they added.
+		// Filled only for the probed arenas; zero otherwise. The 30 Hz detectors (WavedashReward::Condition) never read these.
+		int tickDodgeLandings = 0;
+		float tickDodgeGain = 0;
+		// 2026-12-06: the landing's WavedashGainReward value (at the landing tick), its tick index within the step (0..tickSkip-1, -1 = none) and the
+		// cosine of velocity to the ball (>= 0). Read by WavedashGainReward / WavedashChainReward in useTick mode.
+		float tickDashValue = 0, tickDashAim = 0;
+		int tickDashTick = -1;
+		// 2026-12-06 mechanic probe (measurement only, Telemetry/WavedashTickProbe.h MechTick): counts over the ticks of the step
+		int tickTouches = 0, tickBigJumpTouches = 0, tickResetEdges = 0, tickResetAfterTouch = 0, tickResetUsedFast = 0, tickDodgeStarts = 0;
+		int tickDodgeSoonAfterTouch = 0, tickTouchThenDodge = 0, tickDodgeThenTouch = 0;
+
 		// Called before updating to reset the per-step state
 		void ResetBeforeStep();
 

@@ -7,6 +7,7 @@
 #include "../ActionParsers/ActionParser.h"
 #include "../StateSetters/StateSetter.h"
 #include "../ThreadPool.h"
+#include "../Telemetry/WavedashTickProbe.h"
 #include <RLGymCPP/Rewards/Reward.h>
 
 namespace RLGC {
@@ -81,6 +82,7 @@ namespace RLGC {
 		};
 
 		std::vector<Arena*> arenas;
+		std::vector<std::vector<WavedashTickProbe::Car>> tickProbe; // per arena, per car; persists across steps (dodge history), cleared on reset
 		std::vector<GameEventTracker*> eventTrackers;
 
 		std::vector<CallbackUserInfo*> eventCallbackInfos;

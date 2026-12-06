@@ -3,6 +3,12 @@
 namespace RLGC {
 	void Player::ResetBeforeStep() {
 		this->eventState = {};
+		tickDodgeLandings = 0;
+		tickDodgeGain = 0;
+		tickDashValue = tickDashAim = 0;
+		tickDashTick = -1;
+		tickTouches = tickBigJumpTouches = tickResetEdges = tickResetAfterTouch = tickResetUsedFast = tickDodgeStarts = 0;
+		tickDodgeSoonAfterTouch = tickTouchThenDodge = tickDodgeThenTouch = 0;
 	}
 
 	void Player::UpdateFromCar(Car* car, uint64_t tickCount, int tickSkip, const Action& prevAction, Player* prev) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "CommonRewards.h"
+#include "../Telemetry/WavedashTickProbe.h"
 
 #include <deque>
 #include <unordered_map>
@@ -16,28 +17,23 @@ namespace RLGC {
 	// 2026-11-28 (user-directed): ball bonus raised from 25% to 40% (BALL_BONUS).
 	class WavedashGainReward : public Reward {
 	public:
-		static constexpr float FULL_GAIN = 500.f;   // uu/s of gain worth 1 (about one dodge impulse)
-		static constexpr float BALL_BONUS = 0.40f;
-		static constexpr float WINDOW_SECS = 1.0f;
-		static constexpr float GRAVITY = 650.f;
+		static constexpr float FULL_GAIN = WavedashTickProbe::FULL_GAIN;   // uu/s of gain worth 1 (about one dodge impulse)
+		static constexpr float BALL_BONUS = WavedashTickProbe::BALL_BONUS;
+		static constexpr float WINDOW_SECS = WavedashTickProbe::WINDOW_SECS;
+		static constexpr float GRAVITY = WavedashTickProbe::GRAVITY;
 
-		static float Energy(const Vec& vel, float z) { return vel.Dot(vel) + 2 * GRAVITY * z; }
+		static float Energy(const Vec& vel, float z) { return WavedashTickProbe::Energy(vel, z); }
+		static float Value(float referenceEnergy, const Vec& pos, const Vec& vel, const Vec& ballPos) { return WavedashTickProbe::Value(referenceEnergy, pos, vel, ballPos); }
 
-		static float Value(float referenceEnergy, const Vec& pos, const Vec& vel, const Vec& ballPos) {
-			const float expected = sqrtf(RS_MAX(0.f, referenceEnergy - 2 * GRAVITY * pos.z));
-			const float speed = vel.Length();
-			const float gain = RS_CLAMP((speed - expected) / FULL_GAIN, 0.f, 1.f);
-			if (gain <= 0)
-				return 0;
-			const Vec toBall = ballPos - pos;
-			const float distance = toBall.Length();
-			const float aim = (distance > 1e-3f && speed > 1e-3f) ? RS_MAX(0.f, vel.Dot(toBall) / (distance * speed)) : 0.f;
-			return gain * (1 + BALL_BONUS * aim);
-		}
+		WavedashGainReward() = default;
+		// useTick: pay the landing found by the per-tick detector (Telemetry/WavedashTickProbe.h, Player::tickDash*), which also sees a dodge that
+		// begins and lands inside one 4-tick step. Same rule and constants; only the sampling differs. Needs EnvSet's probe (WavedashTickProbe::enabled).
+		explicit WavedashGainReward(bool useTick) : useTick(useTick) {}
 
 		virtual void Reset(const GameState& initialState) override { cars.clear(); }
 
 		virtual void PreStep(const GameState& state) override {
+			if (useTick) return;
 			for (const Player& p : state.players) {
 				Car& c = cars[p.carId];
 				c.landed = false;
@@ -69,6 +65,8 @@ namespace RLGC {
 		}
 
 		virtual float GetReward(const Player& player, const GameState& state, bool isFinal) override {
+			if (useTick)
+				return (player.isDemoed || player.tickDodgeLandings <= 0) ? 0.f : player.tickDashValue;
 			auto it = cars.find(player.carId);
 			if (it == cars.end() || !it->second.landed)
 				return 0;
@@ -81,6 +79,7 @@ namespace RLGC {
 			bool armed = false, landed = false;
 			std::deque<std::pair<float, float>> history; // (time, energy) of recent states outside a dodge
 		};
+		bool useTick = false;
 		std::unordered_map<uint32_t, Car> cars;
 	};
 }

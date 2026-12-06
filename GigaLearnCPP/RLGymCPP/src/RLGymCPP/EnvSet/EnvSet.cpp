@@ -141,6 +141,8 @@ RLGC::EnvSet::EnvSet(const EnvSetConfig& config) : config(config) {
 		state.actionMasks = DimList2<uint8_t>(state.numPlayers, actionParsers[0]->GetActionAmount());
 	}
 
+	tickProbe.assign(config.numArenas, {});
+
 	// Reset all arenas initially
 	g_ThreadPool.StartBatchedJobs(
 		std::bind(&RLGC::EnvSet::ResetArena, this, std::placeholders::_1),
@@ -175,6 +177,7 @@ void RLGC::EnvSet::StepSecondHalf(const IList& actionIndices, bool async) {
 
 		Arena* arena = arenas[arenaIdx];
 		auto& gs = state.gameStates[arenaIdx];
+		const std::vector<WavedashTickProbe::Car>* tickProbeOut = nullptr;
 		int playerStartIdx = state.arenaPlayerStartIdx[arenaIdx];
 			
 		// Parse and set actions
@@ -198,7 +201,36 @@ void RLGC::EnvSet::StepSecondHalf(const IList& actionIndices, bool async) {
 		// Step arena with new actions we got from observing the last state
 		// Update the gamestate after
 		{
-			arena->Step(config.tickSkip - config.actionDelay);
+			const int stepTicks = config.tickSkip - config.actionDelay;
+			if (WavedashTickProbe::enabled && stepTicks > 1) {
+				// the same ticks, one at a time, so a dodge that begins and lands inside this step is seen (Telemetry/WavedashTickProbe.h)
+				auto& probe = tickProbe[arenaIdx];
+				if (probe.size() != gs.players.size()) probe.assign(gs.players.size(), WavedashTickProbe::Car());
+				{
+					auto it = arena->_cars.begin();
+					for (size_t i = 0; i < probe.size(); i++, it++) WavedashTickProbe::BeginStep(probe[i], (*it)->GetState());
+				}
+				Vec ballVelBefore = arena->ball->GetState().vel;
+				for (int t = 0; t < stepTicks; t++) {
+					arena->Step(1);
+					const BallState ballNow = arena->ball->GetState();
+					const float ballJump = (ballNow.vel - ballVelBefore).Length();
+					ballVelBefore = ballNow.vel;
+					auto it = arena->_cars.begin();
+					for (size_t i = 0; i < probe.size(); i++, it++) {
+						const CarState cs = (*it)->GetState();
+						const bool wasFlipping = probe[i].flipping;
+						if (WavedashTickProbe::Tick(probe[i], cs))
+							WavedashTickProbe::Landed(probe[i], cs, ballNow.pos, t);
+						const bool touch = (*it)->_ballHitInfo.isValid && (*it)->_ballHitInfo.tickCountWhenHit == arena->tickCount - 1;
+						WavedashTickProbe::MechTick(probe[i], cs, cs.isFlipping && !wasFlipping && !cs.isOnGround, touch, ballJump, t);
+					}
+				}
+				tickProbeOut = &probe;
+			} else {
+				arena->Step(stepTicks);
+				tickProbeOut = nullptr;
+			}
 
 			if (eventTrackers[arenaIdx])
 				eventTrackers[arenaIdx]->Update(arena);
@@ -208,6 +240,20 @@ void RLGC::EnvSet::StepSecondHalf(const IList& actionIndices, bool async) {
 				gsPrev = NULL;
 
 			gs.UpdateFromArena(arena, actions, gsPrev);
+			for (size_t i = 0; tickProbeOut && i < tickProbeOut->size() && i < gs.players.size(); i++) {
+				gs.players[i].tickDodgeLandings = (*tickProbeOut)[i].landings;
+				gs.players[i].tickDodgeGain = (*tickProbeOut)[i].gain;
+				gs.players[i].tickDashValue = (*tickProbeOut)[i].value;
+				gs.players[i].tickDashAim = (*tickProbeOut)[i].aim;
+				gs.players[i].tickDashTick = (*tickProbeOut)[i].landTick;
+				{
+					const auto& m = (*tickProbeOut)[i];
+					Player& pl = gs.players[i];
+					pl.tickTouches = m.touches; pl.tickBigJumpTouches = m.bigJumpTouches; pl.tickResetEdges = m.resetEdges;
+					pl.tickResetAfterTouch = m.resetAfterTouch; pl.tickResetUsedFast = m.resetUsedFast; pl.tickDodgeStarts = m.dodgeStarts;
+					pl.tickDodgeSoonAfterTouch = m.dodgeSoonAfterTouch; pl.tickTouchThenDodge = m.touchThenDodgeSameStep; pl.tickDodgeThenTouch = m.dodgeThenTouchSameStep;
+				}
+			}
 
 			// Rewards run before BuildObs, so ask the builder for its ball prediction now (it is the same
 			// predictor BuildObs will use; the later call for this tick is a no-op).
@@ -327,6 +373,7 @@ void RLGC::EnvSet::StepSecondHalf(const IList& actionIndices, bool async) {
 }
 
 void RLGC::EnvSet::ResetArena(int index) {
+	if (index < (int)tickProbe.size()) tickProbe[index].clear(); // a new episode: no dodge history
 	stateSetters[index]->ResetArena(arenas[index]);
 
 	// The dead episode's final controls would otherwise keep driving the first
