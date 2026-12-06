@@ -41,6 +41,7 @@
 #include <RLGymCPP/Telemetry/CarryCatchTelemetry.h>
 #include <RLGymCPP/Telemetry/DemoTelemetry.h>
 #include <RLGymCPP/Telemetry/DemoFunnelTelemetry.h>
+#include <RLGymCPP/Telemetry/WavedashChainTelemetry.h>
 #include <RLGymCPP/TeamLayout.h>
 #include <RLGymCPP/Rewards/WavedashGainReward.h>
 #include <RLGymCPP/StateSetters/DemoLaneState.h>
@@ -1443,6 +1444,25 @@ void StepCallback(Learner* learner, const std::vector<GameState>& states, Report
 	// Add our metrics
 	for (size_t stateIdx = 0; stateIdx < states.size(); stateIdx++) {
 		const GameState& state = states[stateIdx];
+
+		// 2026-12-05 (user-directed): wavedashes per player-minute and the share that chain, by mode. Telemetry/WavedashChainTelemetry.h.
+		// Stateful, so it runs on every step; only every 4th arena to keep the collection thread cheap.
+		if (stateIdx % 4 == 0) {
+			static std::vector<WavedashChainTelemetry::Arena> dashMem;
+			if (dashMem.size() != states.size()) dashMem.assign(states.size(), WavedashChainTelemetry::Arena());
+			dashMem[stateIdx].Step(state);
+			int blue = 0, orange = 0;
+			for (const Player& other : state.players) (other.team == Team::BLUE ? blue : orange)++;
+			const std::string mode = std::string("Player ") + (blue != orange ? std::string("Uneven") : std::to_string(blue) + "v" + std::to_string(blue)) + "/";
+			const float perMin = 60.f / state.deltaTime;
+			for (const Player& player : state.players) {
+				const auto dash = dashMem[stateIdx].Get(player.carId);
+				report.AddAvg(mode + "Wavedashes per Min", dash.landed ? perMin : 0.f);
+				report.AddAvg(mode + "Productive Wavedashes per Min", dash.productive ? perMin : 0.f);
+				if (dash.chained >= 0) report.AddAvg(mode + "Wavedash Chain Share", (float)dash.chained);
+				if (dash.productiveChained >= 0) report.AddAvg(mode + "Productive Wavedash Chain Share", (float)dash.productiveChained);
+			}
+		}
 
 		// Demo telemetry (2026-11-09), every step (demos and goals are rare, so no sampling). Panels: see Telemetry/DemoTelemetry.h.
 		{
