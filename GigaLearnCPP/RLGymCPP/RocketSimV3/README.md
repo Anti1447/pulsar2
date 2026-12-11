@@ -1,6 +1,12 @@
 # RocketSimV3 — vendored Rust engine + C FFI
 
-Vendored from the crates.io release **rocketsim 0.3.5** (2026-11-03; upstream https://github.com/ZealanL/RocketSim,
+**2026-12-07 bump to rocketsim 0.4.0** (crates.io, 2026-12-01; branch `rocketsim-0.4`). Comparison against 0.3.5:
+`docs/engine_compare/FINDINGS_0.4.0.md`. What the port changed (crate still unmodified):
+- `rocketsim_ffi`: `set_car_state_full` -> `seed_car_state` (a rename; same write semantics per upstream MIGRATING.md).
+- `rocketsim_ffi`: `rsf_arena_set_ball_state` now calls `wake_ball()`. 0.4's `BallState` carries the sleep flag and
+  state edits preserve it, so a ball that rested > 2 s and was then set moving stayed frozen in mid-air; 0.3.x woke it.
+
+Previously vendored from the crates.io release **rocketsim 0.3.5** (2026-11-03; upstream https://github.com/ZealanL/RocketSim,
 Rust port by VirxEC). `rocketsim/` is the UNMODIFIED crate source (minus Cargo.toml.orig / Cargo.lock) - keep it that way;
 carry any local need in `rocketsim_ffi/` (ours) or the C++ compat layer (`compat/`), so upstream bumps stay a directory swap.
 

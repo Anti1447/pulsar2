@@ -1,18 +1,21 @@
-use glam::{Quat, Vec3A};
+//! Wheel raycast update and chassis impulse phases.
+
+mod steering;
+
+use std::array::from_fn;
+
+use glam::{Affine3A, Vec3A};
 
 use super::{
     NUM_WHEELS,
     raycaster::{VehicleRaycaster, VehicleRaycasterResult},
-    wheel_info::{FrictionCurveInput, WheelInfo},
+    wheel_info::{FrictionCurveInput, WheelInfo, apply_wheel_impulse},
 };
 use crate::{
+    RaycastHitInfo,
     bullet::{
         collision::broadphase::CollisionFilterGroups,
-        dynamics::{
-            discrete_dynamics_world::DiscreteDynamicsWorld,
-            rigid_body::{Impulse, RigidBody},
-        },
-        linear_math::QuatExt,
+        dynamics::{discrete_dynamics_world::DiscreteDynamicsWorld, rigid_body::RigidBody},
     },
     consts::BT_TO_UU,
     sim::UserInfoType,
@@ -96,7 +99,7 @@ impl VehicleRL {
         &self,
         world: &DiscreteDynamicsWorld,
         chassis: &RigidBody,
-    ) -> [Option<crate::RaycastHitInfo>; NUM_WHEELS] {
+    ) -> [Option<RaycastHitInfo>; NUM_WHEELS] {
         let chassis_trans = *chassis.get_world_trans();
         let mut sources = [Vec3A::ZERO; NUM_WHEELS];
         let mut targets = [Vec3A::ZERO; NUM_WHEELS];
@@ -107,8 +110,8 @@ impl VehicleRL {
         }
 
         let hits = self.raycaster.cast_rays(world, &sources, &targets, chassis);
-        std::array::from_fn(|i| {
-            hits[i].map(|info| crate::RaycastHitInfo {
+        from_fn(|i| {
+            hits[i].map(|info| RaycastHitInfo {
                 hit_point: info.hit_point_in_world * BT_TO_UU,
                 hit_normal: info.hit_normal_in_world,
                 hit_fraction: (sources[i] - info.hit_point_in_world).length()
@@ -148,10 +151,11 @@ impl VehicleRL {
                             cached_axle
                         }
                         _ => {
-                            let axle = Quat::from_axis_angle_simd(
+                            let axle = steering::steered_right_column(
                                 chassis_trans.matrix3.z_axis,
+                                chassis_trans.matrix3.y_axis,
                                 steer_angle,
-                            ) * chassis_trans.matrix3.y_axis;
+                            );
                             front_axle_cache = Some((steer_angle, axle));
                             axle
                         }
@@ -200,6 +204,10 @@ impl VehicleRL {
 
     /// Apply victim impulses before the next wheel reads the victim velocity.
     /// Keep chassis suspension and friction deferred.
+    ///
+    /// The car-victim pushback comes first. The non-world ground stick comes
+    /// second. World-body pushback is a separate write. The order changes the
+    /// two adds into the victim velocity, so keep this order.
     fn apply_single_wheel_dynamic_effects(
         wheel: &WheelInfo,
         collision_world: &mut DiscreteDynamicsWorld,
@@ -208,32 +216,31 @@ impl VehicleRL {
             return;
         };
 
-        if let Some(ground_stick) = info.ground_stick {
-            let ground = &mut collision_world.bodies_mut()[info.ground_body_idx];
-            let ground_offset = info.contact_point - ground.get_world_trans().translation;
-            ground.add_impulse(
-                Impulse::LinearRelPos(ground_stick, ground_offset),
-                true,
-                false,
-            );
-        }
-
-        if wheel.extra_pushback <= 0.0 {
+        let car_pushback = wheel.extra_pushback > 0.0;
+        let ground_stick = !info.is_in_contact_with_world;
+        if !car_pushback && !ground_stick {
             return;
         }
 
+        // Both impulses act on the same body pose, so they share the offset.
         let victim = &mut collision_world.bodies_mut()[info.ground_body_idx];
-        if victim.user_idx != UserInfoType::Car {
+        let applies_pushback = car_pushback && victim.user_idx == UserInfoType::Car;
+        if !applies_pushback && !ground_stick {
             return;
         }
 
-        let full_pushback = wheel.extra_pushback * NUM_WHEELS as f32;
         let victim_offset = info.contact_point - victim.get_world_trans().translation;
-        victim.add_impulse(
-            Impulse::LinearRelPos(-info.contact_normal * full_pushback, victim_offset),
-            true,
-            false,
-        );
+
+        if applies_pushback {
+            let full_pushback = wheel.extra_pushback * NUM_WHEELS as f32;
+            apply_wheel_impulse(victim, -info.contact_normal * full_pushback, victim_offset);
+        }
+
+        // The ground-stick vector is the inverted contact normal for a
+        // non-world hit. Derive it here so the wheel record does not store a copy.
+        if ground_stick {
+            apply_wheel_impulse(victim, -info.contact_normal, victim_offset);
+        }
     }
 
     pub fn update(
@@ -281,14 +288,20 @@ impl VehicleRL {
         // front wheel ever carries a different angle, fall back to its
         // own axle with the original formula.
         let mut front_axle_cache: Option<(f32, Vec3A)> = None;
+        let mut contact_offsets = [Vec3A::ZERO; NUM_WHEELS];
         let mut num_wheels_in_contact = 0;
-        for (i, (owned_opt, wheel)) in owned_hits.iter().zip(self.wheels.iter_mut()).enumerate() {
-            let Some(owned) = owned_opt else {
-                wheel.reset_wheel_suspension();
+        // Visit the wheels in array order. The side index mapping is mirrored,
+        // so array order matches the physical side order. A multi-wheel push
+        // then adds in that order.
+        for i in 0..NUM_WHEELS {
+            let Some(owned) = owned_hits[i].as_ref() else {
+                self.wheels[i].reset_wheel_suspension();
                 continue;
             };
+            let wheel = &mut self.wheels[i];
 
-            // Release body references before applying this wheel's victim impulses.
+            // Drop the body borrows before applying this wheel's victim
+            // impulses.
             {
                 let chassis = &collision_world.bodies()[self.chassis_body_idx];
                 let hit_body = &collision_world.bodies()[owned.body_idx];
@@ -301,10 +314,11 @@ impl VehicleRL {
                             cached_axle
                         }
                         _ => {
-                            let axle = Quat::from_axis_angle_simd(
+                            let axle = steering::steered_right_column(
                                 chassis_trans.matrix3.z_axis,
+                                chassis_trans.matrix3.y_axis,
                                 steer_angle,
-                            ) * chassis_trans.matrix3.y_axis;
+                            );
                             front_axle_cache = Some((steer_angle, axle));
                             axle
                         }
@@ -319,7 +333,7 @@ impl VehicleRL {
                     rigid_body_idx: owned.body_idx,
                     rigid_body: hit_body,
                 };
-                wheel.apply_ray_cast(
+                contact_offsets[i] = wheel.apply_ray_cast(
                     chassis,
                     &chassis_trans,
                     axle_dir,
@@ -341,7 +355,7 @@ impl VehicleRL {
                     },
                 );
             }
-            Self::apply_single_wheel_dynamic_effects(wheel, collision_world);
+            Self::apply_single_wheel_dynamic_effects(&self.wheels[i], collision_world);
         }
 
         if num_wheels_in_contact < 3 {
@@ -355,19 +369,45 @@ impl VehicleRL {
         }
 
         let chassis = &mut collision_world.bodies_mut()[self.chassis_body_idx];
-        for wheel in &mut self.wheels {
-            wheel.update_suspension(chassis, chassis_translation, time_step);
+        Self::apply_wheel_impulses(
+            chassis,
+            &mut self.wheels,
+            &chassis_trans,
+            &contact_offsets,
+            time_step,
+            friction_scale,
+            three_wheels,
+        );
+    }
+
+    /// Apply the wheel suspension and friction impulses to the chassis.
+    ///
+    /// Apply all suspension impulses first. Calculate all friction impulses
+    /// from that chassis state before applying any of them. Visit the wheels
+    /// in array order to preserve the floating-point sum.
+    ///
+    /// `contact_offsets` holds the contact point offset from the chassis
+    /// translation for each wheel.
+    fn apply_wheel_impulses(
+        chassis: &mut RigidBody,
+        wheels: &mut [WheelInfo; NUM_WHEELS],
+        chassis_trans: &Affine3A,
+        contact_offsets: &[Vec3A; NUM_WHEELS],
+        time_step: f32,
+        friction_scale: f32,
+        three_wheels: bool,
+    ) {
+        for (wheel, &contact_offset) in wheels.iter_mut().zip(contact_offsets) {
+            wheel.update_suspension(chassis, contact_offset, time_step);
         }
 
-        let chassis = &collision_world.bodies()[self.chassis_body_idx];
-        for wheel in &mut self.wheels {
-            wheel.update_friction_impulse(chassis, time_step, friction_scale);
+        let dt_scale = time_step * friction_scale;
+        for (wheel, &contact_offset) in wheels.iter_mut().zip(contact_offsets) {
+            wheel.update_friction_impulse(chassis, contact_offset, time_step, dt_scale);
         }
 
-        // note: all suspension MUST be updated before impulses are applied
-        let chassis = &mut collision_world.bodies_mut()[self.chassis_body_idx];
-        for wheel in &mut self.wheels {
-            wheel.apply_friction_impulses(chassis, &chassis_trans, time_step);
+        for (wheel, &contact_offset) in wheels.iter().zip(contact_offsets) {
+            wheel.apply_friction_impulses(chassis, chassis_trans, contact_offset, three_wheels);
         }
     }
 }

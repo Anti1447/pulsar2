@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.95"
 name = "rocketsim"
-version = "0.3.5"
+version = "0.4.0"
 build = false
 autolib = false
 autobins = false
@@ -36,7 +36,9 @@ license = "MIT"
 repository = "https://github.com/ZealanL/RocketSim"
 
 [features]
-default = []
+default = ["rlbot"]
+parallel = ["dep:rayon"]
+rlbot = []
 serde = [
     "dep:serde",
     "glam/serde",
@@ -80,6 +82,10 @@ features = ["debug-glam-assert"]
 
 [dependencies.log]
 version = "0.4.29"
+
+[dependencies.rayon]
+version = "1.11.0"
+optional = true
 
 [dependencies.rustc-hash]
 version = "2.1.2"

@@ -461,7 +461,7 @@ pub unsafe extern "C" fn rsf_arena_set_car_state(
     s: *const RsfCarState,
 ) {
     let state: CarState = unsafe { &*s }.into();
-    unsafe { arena(p) }.arena.set_car_state_full(idx as usize, state);
+    unsafe { arena(p) }.arena.seed_car_state(idx as usize, state);
 }
 
 // -- Exact-restore extras ----------------------------------------------------
@@ -500,7 +500,7 @@ pub unsafe extern "C" fn rsf_arena_set_car_extra_state(
     let state = unsafe { std::ptr::read_unaligned(s.cast::<CarState>()) };
     unsafe { arena(p) }
         .arena
-        .set_car_state_full(idx as usize, state);
+        .seed_car_state(idx as usize, state);
 }
 
 // Whole-arena snapshots. RocketSim 0.3.x derives a car's wheel/suspension history, the sticky-contact gate and pending body impulses
@@ -585,6 +585,10 @@ pub unsafe extern "C" fn rsf_arena_set_ball_state(p: *mut FfiArena, s: *const Rs
     bs.phys.vel = src.phys.vel.into();
     bs.phys.ang_vel = src.phys.ang_vel.into();
     fa.arena.set_ball_state(bs);
+    // 0.4: BallState carries the sleep flag and "state edits preserve sleep", so a ball that rested > 2 s and is then set
+    // moving stays FROZEN (measured: set to (1000,0,500) uu/s at z=500 after 600 still ticks, it had not moved 8 ticks
+    // later). 0.3.x woke the ball on every state set; keep that contract for every C++ caller (state setters, BallPredictor).
+    fa.arena.wake_ball();
 }
 
 #[unsafe(no_mangle)]
