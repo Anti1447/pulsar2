@@ -19,7 +19,8 @@ namespace RLGC {
 	class WavedashChainReward : public Reward {
 	public:
 		static constexpr float MIN_VALUE = 0.2f;    // 100 uu/s of gain (WavedashGainReward::FULL_GAIN 500)
-		static constexpr float WINDOW_SECS = 0.75f; // landing to landing
+		static constexpr float WINDOW_SECS = 0.75f; // DEFAULT chain window, landing to landing; the constructor's windowSecs overrides it per instance
+		// (2026-12-08, user-requested). WavedashChainTelemetry keeps measuring at this default, so its chain share stays comparable across windows.
 		static constexpr int MAX_MULT = 3;          // link 4 and later pay 3x
 
 		// Anti-farming DRAFTS (2026-12-05, user-requested). All off by default; none is chosen yet.
@@ -31,10 +32,33 @@ namespace RLGC {
 			float refillPerSec = 0;    // ... and gets them back at this rate
 		};
 
+		// Speed scaling (2026-12-10, user-requested). Off by default (maxMult <= 1): pay is exactly the rule above.
+		// On: a link is paid value * min(maxMult, min(n - 1, MAX_MULT) * speed), where speed rises linearly with how soon it followed the link
+		// before it: 1 at a gap of the whole window, maxMult at a gap of fastSecs or less. The cap covers both multipliers together.
+		struct SpeedScale {
+			float maxMult = 1;
+			float fastSecs = 0.25f;
+		};
+
 		WavedashChainReward() = default;
-		explicit WavedashChainReward(const AntiFarm& antiFarm, bool useTick = false) : anti(antiFarm), useTick(useTick) {}
+		explicit WavedashChainReward(const AntiFarm& antiFarm, bool useTick = false, float windowSecs = WINDOW_SECS)
+			: anti(antiFarm), useTick(useTick), windowSecs(windowSecs > 0 ? windowSecs : WINDOW_SECS) {}
+		WavedashChainReward(const AntiFarm& antiFarm, bool useTick, float windowSecs, const SpeedScale& speed)
+			: WavedashChainReward(antiFarm, useTick, windowSecs) { this->speed = speed; }
 		// useTick (2026-12-06): links come from the per-tick detector (Player::tickDash*, Telemetry/WavedashTickProbe.h), so a dodge that begins and
-		// lands inside one decision step counts, and the 0.75 s window is measured landing tick to landing tick. Legacy mode samples once per step.
+		// lands inside one decision step counts, and the chain window is measured landing tick to landing tick. Legacy mode samples once per step.
+		// windowSecs: max landing-to-landing gap that still chains; <= 0 or omitted = WINDOW_SECS (0.75 s).
+
+		float WindowSecs() const { return windowSecs; }
+
+		// the speed factor for a link that landed gapSecs after the one before it (1 when speed scaling is off)
+		float SpeedMult(float gapSecs) const {
+			if (speed.maxMult <= 1)
+				return 1;
+			const float span = windowSecs - speed.fastSecs;
+			const float quickness = span > 1e-6f ? RS_CLAMP((windowSecs - gapSecs) / span, 0.f, 1.f) : 1.f;
+			return 1 + (speed.maxMult - 1) * quickness;
+		}
 
 		virtual void Reset(const GameState& initialState) override {
 			if (!useTick) gain.Reset(initialState);
@@ -105,14 +129,20 @@ namespace RLGC {
 				return;
 			}
 			// slack so float accumulation cannot move the boundary
-			const bool chained = c.links > 0 && time - c.last <= WINDOW_SECS + slack;
+			const bool chained = c.links > 0 && time - c.last <= windowSecs + slack;
+			const float gap = time - c.last; // only meaningful when chained
 			c.links = chained ? c.links + 1 : 1;
 			c.last = time;
 			if (!chained)
 				c.muted = anti.cooldownSecs > 0 && c.lastPaid >= 0 && time - c.lastPaid < anti.cooldownSecs;
 			if (c.links < 2 || c.muted)
 				return;
-			float pay = value * RS_MIN(c.links - 1, MAX_MULT);
+			float mult = (float)RS_MIN(c.links - 1, MAX_MULT);
+			if (speed.maxMult > 1) {
+				const float faster = SpeedMult(gap);
+				mult = RS_MIN(speed.maxMult, mult * faster);
+			}
+			float pay = value * mult;
 			if (anti.aimFloor < 1)
 				pay *= anti.aimFloor + (1 - anti.aimFloor) * aimCos;
 			if (pay <= 0)
@@ -130,6 +160,8 @@ namespace RLGC {
 
 		AntiFarm anti;
 		bool useTick = false;
+		float windowSecs = WINDOW_SECS;
+		SpeedScale speed;
 		WavedashGainReward gain;
 		std::unordered_map<uint32_t, Chain> cars;
 	};
