@@ -193,6 +193,37 @@ TEST(TickChain_telemetry_counts_hidden_landings_and_chains) {
 	CHECK_EQ(resolved, 2); // first resolved as chained, second expires
 }
 
+// 2026-12-08: the tracker's chain window follows its constructor (the reward's configured window), default 0.75 s
+TEST(TickChain_telemetry_window_follows_config) {
+	auto chainedWith = [](float window, int gapSteps) {
+		WavedashChainTelemetry::TickArena t(window);
+		int chained = 0;
+		const int n = 5 + gapSteps + 40;
+		std::vector<Player> players; players.reserve(n);
+		for (int i = 0; i < n; i++) {
+			Player p = RewardTest::MakePlayer(1, 0, Team::BLUE, Vec(0, 0, 17));
+			p.prev = i ? &players[i - 1] : nullptr;
+			if (i == 5 || i == 5 + gapSteps) { p.tickDodgeLandings = 1; p.tickDashTick = 1; p.tickDashValue = 0.5f; }
+			players.push_back(p);
+			GameState s = {}; s.deltaTime = DT; s.players = { players[i] };
+			if (i) { static GameState prevState; s.prev = &prevState; }
+			t.Step(s);
+			auto o = t.Get(1);
+			if (o.chained > 0) chained++;
+		}
+		return chained;
+	};
+	CHECK_NEAR(WavedashChainTelemetry::TickArena().WindowSecs(), 0.75f, 0.f);
+	CHECK_NEAR(WavedashChainTelemetry::TickArena(0.f).WindowSecs(), 0.75f, 0.f);
+	CHECK_NEAR(WavedashChainTelemetry::TickArena(0.6f).WindowSecs(), 0.6f, 0.f);
+	// 30 Hz steps: 18 steps = 0.600 s, 19 = 0.633 s, 22 = 0.733 s, 23 = 0.767 s (landing to landing, same tick in each step)
+	CHECK_EQ(chainedWith(0.6f, 18), 1);
+	CHECK_EQ(chainedWith(0.6f, 19), 0);
+	CHECK_EQ(chainedWith(0.f, 19), 1);
+	CHECK_EQ(chainedWith(0.f, 22), 1);
+	CHECK_EQ(chainedWith(0.f, 23), 0);
+}
+
 // --- mechanic probe (measurement only): fabricated tick sequences ---
 namespace {
 	CarState Air(bool jumped) { CarState s = {}; s.isOnGround = false; s.hasJumped = jumped; s.hasFlipped = false; s.hasDoubleJumped = false; s.airTimeSinceJump = 0.1f; return s; }

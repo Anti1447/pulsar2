@@ -76,6 +76,11 @@ namespace RLGC {
 		// and the window is exact. Call once per state of the arena, like Arena::Step.
 		class TickArena {
 		public:
+			// windowSecs (2026-12-08, user-requested): the chain window this tracker measures with; <= 0 or omitted = WavedashChainReward::WINDOW_SECS.
+			// Run one tracker at the default for comparability and one at the reward's configured window to see what the reward actually chains.
+			explicit TickArena(float windowSecs = WavedashChainReward::WINDOW_SECS) : windowSecs(windowSecs > 0 ? windowSecs : WavedashChainReward::WINDOW_SECS) {}
+			float WindowSecs() const { return windowSecs; }
+
 			void Step(const GameState& state) {
 				if (!state.prev)
 					cars.clear();
@@ -91,7 +96,7 @@ namespace RLGC {
 					if (!p.prev)
 						continue;
 					c.clock += state.deltaTime;
-					const float limit = WavedashChainReward::WINDOW_SECS + 0.5f / 120.f;
+					const float limit = windowSecs + 0.5f / 120.f;
 					const bool landed = p.tickDodgeLandings > 0 && p.tickDashTick >= 0;
 					const float t = landed ? c.clock - state.deltaTime + (p.tickDashTick + 1) / 120.f : c.clock;
 					const bool productive = landed && p.tickDashValue >= WavedashChainReward::MIN_VALUE;
@@ -123,6 +128,7 @@ namespace RLGC {
 				float clock = 0, open = -1, openProductive = -1;
 				Out out;
 			};
+			float windowSecs = WavedashChainReward::WINDOW_SECS;
 			std::unordered_map<uint32_t, Car> cars;
 		};
 	}

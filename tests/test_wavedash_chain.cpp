@@ -5,6 +5,7 @@
 #include <RLGymCPP/Telemetry/WavedashChainTelemetry.h>
 #include <cmath>
 #include <cstdio>
+#include <tuple>
 #include <vector>
 
 using namespace RLGC;
@@ -22,8 +23,8 @@ namespace {
 	// one dash landing `steps` decision steps after the previous landing
 	void Dash(std::vector<Frame>& v, float from, float to, int steps) { Repeat(v, Ground(from), steps - 2); v.push_back(Dodge(to)); v.push_back(Ground(to)); }
 
-	std::vector<float> Play(const std::vector<Frame>& frames) {
-		WavedashChainReward reward;
+	std::vector<float> Play(const std::vector<Frame>& frames, float windowSecs = 0) {
+		WavedashChainReward reward(WavedashChainReward::AntiFarm(), false, windowSecs);
 		std::vector<Player> players;
 		for (const Frame& f : frames) {
 			Player p = RewardTest::MakePlayer(1, 0, Team::BLUE, f.pos);
@@ -74,6 +75,23 @@ TEST(WavedashChain_window_boundary) {
 		Dash(f, 800, 1100, 6);
 		Dash(f, 1100, 1400, steps);
 		CHECK_NEAR(Total(Play(f)), paid ? 0.6f : 0.f, 0.02f);
+	}
+}
+
+TEST(WavedashChain_configurable_window) {
+	// default (omitted or <= 0) stays 0.75 s
+	CHECK_NEAR(WavedashChainReward().WindowSecs(), 0.75f, 0.f);
+	CHECK_NEAR(WavedashChainReward(WavedashChainReward::AntiFarm(), true).WindowSecs(), 0.75f, 0.f);
+	CHECK_NEAR(WavedashChainReward(WavedashChainReward::AntiFarm(), true, 0.f).WindowSecs(), 0.75f, 0.f);
+	CHECK_NEAR(WavedashChainReward(WavedashChainReward::AntiFarm(), true, 0.6f).WindowSecs(), 0.6f, 0.f);
+	// 0.6 s at 30 Hz: 18 steps = 0.600 s chains, 19 steps = 0.633 s does not; 22 steps (0.733 s) chains only under the default
+	for (auto [steps, window, paid] : { std::tuple<int, float, bool>{ 18, 0.6f, true }, std::tuple<int, float, bool>{ 19, 0.6f, false },
+	                                    std::tuple<int, float, bool>{ 22, 0.6f, false }, std::tuple<int, float, bool>{ 22, 0.f, true } }) {
+		std::vector<Frame> f;
+		Repeat(f, Ground(800), 5);
+		Dash(f, 800, 1100, 6);
+		Dash(f, 1100, 1400, steps);
+		CHECK_NEAR(Total(Play(f, window)), paid ? 0.6f : 0.f, 0.02f);
 	}
 }
 

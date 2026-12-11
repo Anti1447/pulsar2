@@ -46,6 +46,7 @@ public:
 				return Fail("pad size differs from training at trained pad " + std::to_string(t));
 			used[match] = true;
 			packetIndex[t] = match;
+			isBig[t] = want.z > 72.f;
 		}
 		ready = true;
 		return true;
@@ -65,11 +66,23 @@ public:
 			const auto* pad = pads->Get(packetIndex[i]);
 			const int inv = COUNT - 1 - i;
 			gs.boostPads[i] = pad->is_active();
-			gs.boostPadTimers[i] = pad->timer();
+			gs.boostPadTimers[i] = TimeUntilActive(pad->is_active(), pad->timer(), isBig[i]);
 			gs.boostPadsInv[inv] = gs.boostPads[i];
 			gs.boostPadTimersInv[inv] = gs.boostPadTimers[i];
 		}
 		return true;
+	}
+
+	// RLBot's BoostPadState.timer is the seconds SINCE the pad was picked up (0 while active; gamedata.fbs), but training read
+	// RocketSim's pad cooldown, the seconds UNTIL it is active again (0 while active). Until 2026-12-08 the client copied RLBot's
+	// value straight in, so in RLBot play every inactive pad's obs value 1/(1+timer) ran backwards (a pad just taken looked
+	// nearly ready). Convert to the trained meaning: respawn time (10 s big, 4 s small) minus the elapsed time, never below 0.
+	static constexpr float RESPAWN_BIG = 10.f, RESPAWN_SMALL = 4.f;
+	static float TimeUntilActive(bool active, float secondsSincePickup, bool big) {
+		if (active)
+			return 0.f;
+		const float left = (big ? RESPAWN_BIG : RESPAWN_SMALL) - secondsSincePickup;
+		return left > 0.f ? left : 0.f;
 	}
 
 	bool Ready() const { return ready; }
@@ -80,5 +93,6 @@ private:
 	bool Fail(std::string msg) { error = std::move(msg); return false; }
 	bool ready = false;
 	std::array<int, COUNT> packetIndex{};
+	std::array<bool, COUNT> isBig{};
 	std::string error;
 };

@@ -1,0 +1,115 @@
+[RSIM | INFO] Initializing RocketSim, originally by ZealanL and ported to Rust by VirxEC...
+[RSIM | INFO] Loading arena meshes for soccar...
+[RSIM | INFO] 	Loaded 80 verts and 126 tris, hash: 0x918f4a4e
+[RSIM | INFO] 	Loaded 483 verts and 880 tris, hash: 0xa160baf9
+[RSIM | INFO] 	Loaded 483 verts and 880 tris, hash: 0x2811eee8
+[RSIM | INFO] 	Loaded 18 verts and 16 tris, hash: 0x1f8ee550
+[RSIM | INFO] 	Loaded 18 verts and 16 tris, hash: 0x255ba8c1
+[RSIM | INFO] 	Loaded 80 verts and 126 tris, hash: 0xb81ac8b9
+[RSIM | INFO] 	Loaded 536 verts and 983 tris, hash: 0xdea07102
+[RSIM | INFO] 	Loaded 483 verts and 880 tris, hash: 0x14b84668
+[RSIM | INFO] 	Loaded 536 verts and 983 tris, hash: 0x39a47f63
+[RSIM | INFO] 	Loaded 80 verts and 126 tris, hash: 0x760358d3
+[RSIM | INFO] 	Loaded 18 verts and 16 tris, hash: 0x3d79d25d
+[RSIM | INFO] 	Loaded 536 verts and 983 tris, hash: 0xbd4fbea8
+[RSIM | INFO] 	Loaded 536 verts and 983 tris, hash: 0x94fb0d5c
+[RSIM | INFO] 	Loaded 18 verts and 16 tris, hash: 0xd84c7a68
+[RSIM | INFO] 	Loaded 80 verts and 126 tris, hash: 0x73ae4940
+[RSIM | INFO] 	Loaded 483 verts and 880 tris, hash: 0xec759ebf
+[RSIM | INFO] Finished loading arena collision meshes:
+[RSIM | INFO] 	Soccar: 16
+[RSIM | INFO] 	Hoops: 0
+[RSIM | INFO] 	Dropshot: 0
+[RSIM | INFO] Finished initializing RocketSim in 0.007s!
+Retired from training serves: Nexto mask 14 (team sizes, bit n = n per team)
+--no-exploiter-pool: no imported exploiters (old versions keep their full share)
+Compute: alone, numGames 1024
+Team curriculum: PHASE B - 291 1v1 / 341 2v2 / 392 3v3 arenas
+Skill tracker eval fleet: 5 1v1 / 5 2v2 / 6 3v3 arenas
+Learner::Learner():
+	Checkpoint Save/Load Dir: "checkpoints_pulsar3"
+	Using CUDA GPU device...
+	TF32 matmuls (CUDA tensor cores): enabled
+	Creating envs...
+	Making PPO learner...
+PPOLearner: Set learning rate to [1.500000e-04, 1.500000e-04]
+Model parameter counts:
+	"critic": 6,570,241
+	"critic_trunk": 6,405,120
+	"geo_rew": 256,897
+	"geo_sigma": 470,572
+	"geo_v": 256,897
+	"goal_critic": 6,570,241
+	"goal_critic_short": 3,285,761
+	"policy": 4,429,914
+	"reach_phi": 824,576
+	"reach_psi_ball": 349,952
+	"reach_psi_car": 349,952
+	"reach_psi_carstate": 349,952
+	"shared_head": 1,654,272
+	"vdag1": 6,570,241
+	"vdag2": 6,570,241
+	[Total]: 44,914,829
+GGLBotOpponent: GalactusV2 loaded from "../rlbot-run/galactus_v2" (obs 258, 90 actions mapped onto DefaultAction)
+GGLBotOpponent: ChronosV2 loaded from "../rlbot-run/chronos_v2" (obs 225, 90 actions mapped onto DefaultAction)
+GGLBotOpponent: Dice loaded from "../rlbot-run/dice" (obs 167, 90 actions mapped onto DefaultAction)
+NextoOpponent: serving on cuda (retargeted 1 baked CPU device constant(s); probe max rel dev 0.000769253, argmax agreement 100%)
+NextoOpponent: model loaded from ../rlbot-run/nexto/nexto-model.pt, all 90 actions mapped onto DefaultAction
+GGLBotOpponent: Pulsar2 loaded from "../rlbot-run/releases/v1.0.28/checkpoint" (obs 278, 90 actions mapped onto DefaultAction)
+RippleOpponent: model loaded from ../rlbot-run/ripple/ripple-v1.1.pt on cuda, 276 actions (Ripple by Rolv, CC BY-NC-SA 4.0)
+FuryOpponent: model loaded from ../rlbot-run/fury, 380 actions (Fury by HappyBavarian07, MIT)
+MegabyteOpponent: model loaded from ../rlbot-run/megabyte, 90 actions (Megabyte by SubparNova, MIT)
+	External opponents run at their trained rate: one decision per 8 ticks, latency 4 ticks (learner tickSkip 4, actionDelay 0)
+	External opponents pick actions by argmax
+	External serve share: bot #0 (kind 1) 4% of iterations
+	External serve share: bot #1 (kind 2) 4% of iterations
+	External serve share: bot #3 (kind 0) 4% of iterations
+	External serve share: bot #4 (kind 7) 4% of iterations
+	External serve share: bot #5 (kind 4) 4% of iterations
+	External serve share: bot #6 (kind 5) 4% of iterations
+	External serve share: bot #7 (kind 6) 4% of iterations
+	Gauntlet: 96 deterministic kickoff games per mode (1v1 + 2v2/3v3) vs each of 8 bots every 100 iterations (seed 20261105)
+	Gauntlet (seeded random starts): 96 games per mode per bot every 200 iterations (seed 20261203)
+Loading most recent checkpoint in "checkpoints_pulsar3"...
+ > Loading checkpoint "checkpoints_pulsar3/46959025667"...
+PPOLearner: Set learning rate to [1.500000e-04, 1.500000e-04]
+ > Boot sanity probe: ball touched in 10/10 episodes
+ > Done.
+PolicyVersionManager::LoadVersions():
+ > Loaded 32 versions(s)
+ > Loaded 8 reference(s)
+	Run ID: oe0ix770
+Initializing MetricSender...
+wandb: [wandb.login()] Loaded credentials for https://api.forge.coreweave.com from /home/nhafe/.netrc.
+wandb: Currently logged in as: nhafey (nhafey-me) to https://api.forge.coreweave.com. Use `wandb login --relogin` to force relogin
+wandb: setting up run oe0ix770
+wandb: Tracking run with wandb version 0.31.0
+wandb: Run data is saved locally in /home/nhafe/pulsar2/build/wandb/run-20261208_183410-oe0ix770
+wandb: Run `wandb offline` to turn off syncing.
+wandb: Resuming run pulsar3
+wandb: ⭐️ View project at https://forge.coreweave.com/wandb/nhafey-me/gigalearncpp
+wandb: 🚀 View run at https://forge.coreweave.com/wandb/nhafey-me/gigalearncpp/runs/oe0ix770
+ > Continuing run with ID : "oe0ix770"...
+ > MetricSender initalized.
+========================================
+PHASE B policy-LR ramp: engaged at ts 5003084800, now ts 46959025667, policy LR scale 1
+PPOLearner: Set learning rate to [1.500000e-04, 1.500000e-04]
+PADBUG_RESULT {"mode":"1v1","start":"kickoff","bug":"none","games":1024,"winsA":481,"winsB":471,"draws":72,"seconds":27703.1,"boostAvgA":35.3106,"boostAvgB":35.089,"collectedPerMinA":380.252,"collectedPerMinB":383.365,"usedPerMinA":419.769,"usedPerMinB":419.898,"touchA":26089,"touchB":27907,"padsPatched":0,"seed":424242}
+PADBUG_RESULT {"mode":"1v1","start":"kickoff","bug":"B","games":1024,"winsA":452,"winsB":518,"draws":54,"seconds":27162.9,"boostAvgA":34.571,"boostAvgB":35.754,"collectedPerMinA":374.183,"collectedPerMinB":392.906,"usedPerMinA":414.637,"usedPerMinB":432.043,"touchA":26352,"touchB":24933,"padsPatched":3861147,"seed":424242}
+PADBUG_RESULT {"mode":"1v1","start":"kickoff","bug":"A","games":1024,"winsA":478,"winsB":482,"draws":64,"seconds":27149.1,"boostAvgA":34.9537,"boostAvgB":34.264,"collectedPerMinA":380.546,"collectedPerMinB":371.587,"usedPerMinA":420.41,"usedPerMinB":413.137,"touchA":26538,"touchB":25403,"padsPatched":3857612,"seed":424242}
+PADBUG_RESULT {"mode":"2v2","start":"kickoff","bug":"none","games":1024,"winsA":499,"winsB":512,"draws":13,"seconds":32164.5,"boostAvgA":35.3648,"boostAvgB":35.3938,"collectedPerMinA":495.469,"collectedPerMinB":490.469,"usedPerMinA":511.256,"usedPerMinB":507.01,"touchA":24843,"touchB":25371,"padsPatched":0,"seed":424242}
+PADBUG_RESULT {"mode":"2v2","start":"kickoff","bug":"B","games":1024,"winsA":531,"winsB":480,"draws":13,"seconds":33095.7,"boostAvgA":35.3373,"boostAvgB":34.7607,"collectedPerMinA":494.334,"collectedPerMinB":490.771,"usedPerMinA":509.165,"usedPerMinB":508.922,"touchA":25735,"touchB":25585,"padsPatched":37485490,"seed":424242}
+PADBUG_RESULT {"mode":"2v2","start":"kickoff","bug":"A","games":1024,"winsA":512,"winsB":498,"draws":14,"seconds":31383.1,"boostAvgA":34.1232,"boostAvgB":34.9622,"collectedPerMinA":494.479,"collectedPerMinB":496.9,"usedPerMinA":512.654,"usedPerMinB":513.802,"touchA":24159,"touchB":23567,"padsPatched":37510836,"seed":424242}
+PADBUG_RESULT {"mode":"3v3","start":"kickoff","bug":"none","games":1024,"winsA":480,"winsB":523,"draws":21,"seconds":36613.3,"boostAvgA":31.4646,"boostAvgB":31.9076,"collectedPerMinA":475.653,"collectedPerMinB":479.006,"usedPerMinA":491.482,"usedPerMinB":492.578,"touchA":18289,"touchB":19325,"padsPatched":0,"seed":424242}
+PADBUG_RESULT {"mode":"3v3","start":"kickoff","bug":"B","games":1024,"winsA":539,"winsB":467,"draws":18,"seconds":35185.7,"boostAvgA":32.0155,"boostAvgB":30.1384,"collectedPerMinA":481.591,"collectedPerMinB":473.676,"usedPerMinA":493.153,"usedPerMinB":490.691,"touchA":18008,"touchB":18221,"padsPatched":82249443,"seed":424242}
+PADBUG_RESULT {"mode":"3v3","start":"kickoff","bug":"A","games":1024,"winsA":467,"winsB":542,"draws":15,"seconds":36717.3,"boostAvgA":29.4986,"boostAvgB":32.5617,"collectedPerMinA":472.571,"collectedPerMinB":483.138,"usedPerMinA":488.21,"usedPerMinB":495.467,"touchA":18301,"touchB":18636,"padsPatched":82538319,"seed":424242}
+PADBUG_RESULT {"mode":"1v1","start":"random","bug":"none","games":1024,"winsA":491,"winsB":491,"draws":42,"seconds":18745.2,"boostAvgA":40.6558,"boostAvgB":38.1367,"collectedPerMinA":421.095,"collectedPerMinB":404.943,"usedPerMinA":561.729,"usedPerMinB":544.408,"touchA":19084,"touchB":19629,"padsPatched":0,"seed":424242}
+PADBUG_RESULT {"mode":"1v1","start":"random","bug":"B","games":1024,"winsA":478,"winsB":510,"draws":36,"seconds":18818.5,"boostAvgA":39.3824,"boostAvgB":38.0222,"collectedPerMinA":416.473,"collectedPerMinB":404.756,"usedPerMinA":565.557,"usedPerMinB":549.56,"touchA":18918,"touchB":19393,"padsPatched":3305473,"seed":424242}
+PADBUG_RESULT {"mode":"1v1","start":"random","bug":"A","games":1024,"winsA":534,"winsB":455,"draws":35,"seconds":17846.8,"boostAvgA":39.4514,"boostAvgB":38.816,"collectedPerMinA":417.075,"collectedPerMinB":405.792,"usedPerMinA":565.015,"usedPerMinB":551.851,"touchA":17096,"touchB":18627,"padsPatched":3293681,"seed":424242}
+PADBUG_RESULT {"mode":"2v2","start":"random","bug":"none","games":1024,"winsA":532,"winsB":479,"draws":13,"seconds":28825.8,"boostAvgA":41.1854,"boostAvgB":41.9876,"collectedPerMinA":505.468,"collectedPerMinB":503.696,"usedPerMinA":576.335,"usedPerMinB":578.187,"touchA":19978,"touchB":20727,"padsPatched":0,"seed":424242}
+PADBUG_RESULT {"mode":"2v2","start":"random","bug":"B","games":1024,"winsA":532,"winsB":474,"draws":18,"seconds":28294.3,"boostAvgA":41.0112,"boostAvgB":40.0184,"collectedPerMinA":509.316,"collectedPerMinB":504.938,"usedPerMinA":578.512,"usedPerMinB":580.014,"touchA":19838,"touchB":19838,"padsPatched":34218954,"seed":424242}
+PADBUG_RESULT {"mode":"2v2","start":"random","bug":"A","games":1024,"winsA":497,"winsB":520,"draws":7,"seconds":25476.2,"boostAvgA":40.5609,"boostAvgB":42.4007,"collectedPerMinA":498.99,"collectedPerMinB":515.826,"usedPerMinA":583.543,"usedPerMinB":593.66,"touchA":18342,"touchB":18755,"padsPatched":34121102,"seed":424242}
+PADBUG_RESULT {"mode":"3v3","start":"random","bug":"none","games":1024,"winsA":494,"winsB":518,"draws":12,"seconds":29206.2,"boostAvgA":35.8046,"boostAvgB":35.8877,"collectedPerMinA":471.496,"collectedPerMinB":463.761,"usedPerMinA":541.889,"usedPerMinB":537.409,"touchA":12663,"touchB":12127,"padsPatched":0,"seed":424242}
+PADBUG_RESULT {"mode":"3v3","start":"random","bug":"B","games":1024,"winsA":549,"winsB":462,"draws":13,"seconds":29675,"boostAvgA":36.5463,"boostAvgB":33.272,"collectedPerMinA":475.595,"collectedPerMinB":457.837,"usedPerMinA":541.297,"usedPerMinB":534.764,"touchA":12687,"touchB":12153,"padsPatched":73351704,"seed":424242}
+PADBUG_RESULT {"mode":"3v3","start":"random","bug":"A","games":1024,"winsA":463,"winsB":552,"draws":9,"seconds":28703.8,"boostAvgA":33.6376,"boostAvgB":36.1932,"collectedPerMinA":465.864,"collectedPerMinB":470.562,"usedPerMinA":540.524,"usedPerMinB":542.591,"touchA":11893,"touchB":12017,"padsPatched":73167423,"seed":424242}
+exit 0
