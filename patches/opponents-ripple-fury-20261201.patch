@@ -1,0 +1,3153 @@
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/DecimatedOpponent.h b/GigaLearnCPP/src/private/GigaLearnCPP/DecimatedOpponent.h
+index 2119b99..5a102af 100644
+--- a/GigaLearnCPP/src/private/GigaLearnCPP/DecimatedOpponent.h
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/DecimatedOpponent.h
+@@ -41,6 +41,7 @@ namespace GGL {
+ 			inner->BeginServe(numPlayers);
+ 			phase.clear();
+ 			active.assign(numPlayers, 0); pending.assign(numPlayers, 0);
++			pendingRaw.clear(); rawActions.clear(); inner->rawActions.clear();
+ 		}
+ 
+ 		void Act(const std::vector<RLGC::GameState>& states, const std::vector<bool>& isOld,
+@@ -70,12 +71,23 @@ namespace GGL {
+ 				std::vector<int> tmp(numPlayers, 0);
+ 				inner->Act(states, mask, terms, tmp);
+ 				for (int i = 0; i < numPlayers; i++) if (mask[i]) pending[i] = tmp[i];
++				// a bot that answers with raw controls (ExternalOpponent::rawActions) is held and released the same way
++				if (!inner->rawActions.empty()) {
++					if ((int)pendingRaw.size() != numPlayers) {
++						pendingRaw.assign(numPlayers, RLGC::Action(0, 0, 0, 0, 0, 0, 0, 0));
++						rawActions = pendingRaw;
++					}
++					for (int i = 0; i < numPlayers; i++) if (mask[i]) pendingRaw[i] = inner->rawActions[i];
++				}
+ 			}
+ 			g = 0;
+ 			for (int a = 0; a < numArenas; a++) {
+ 				const int n = (int)states[a].players.size();
+ 				if (phase[a] == emitStep || fresh[a])
+-					for (int o = 0; o < n; o++) active[g + o] = pending[g + o];
++					for (int o = 0; o < n; o++) {
++						active[g + o] = pending[g + o];
++						if (!pendingRaw.empty()) rawActions[g + o] = pendingRaw[g + o];
++					}
+ 				for (int o = 0; o < n; o++) if (isOld[g + o]) outActionIdx[g + o] = active[g + o];
+ 				g += n;
+ 			}
+@@ -84,5 +96,6 @@ namespace GGL {
+ 	private:
+ 		std::vector<int> phase;                  // per arena: env steps since this arena's last decision (0 = decide now), -1 = unknown
+ 		std::vector<int> active, pending;        // per global player: the action being held / the last decision awaiting release
++		std::vector<RLGC::Action> pendingRaw;    // as `pending`, for raw-control bots (the held ones are in rawActions)
+ 	};
+ }
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/ExploiterEval.cpp b/GigaLearnCPP/src/private/GigaLearnCPP/ExploiterEval.cpp
+index 01d839e..3a54a1a 100644
+--- a/GigaLearnCPP/src/private/GigaLearnCPP/ExploiterEval.cpp
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/ExploiterEval.cpp
+@@ -1,3 +1,4 @@
++#include "RawControls.h"
+ #include "ExploiterEval.h"
+ 
+ #include "PolicyVersionManager.h"
+@@ -122,6 +123,8 @@ std::map<std::string, GGL::ExploiterPoolLogic::ModeCounts> GGL::ExploiterEval::R
+ 			// Bots answer in OUR action indices from the GameStates; argmax, as in the gauntlet
+ 			std::vector<int> extActions(envSet->state.numPlayers, 0);
+ 			external->Act(envSet->state.gameStates, oppMask, prevTerminals, extActions);
++			ClearRawActions(*envSet);
++			ApplyRawActions(*envSet, *external, oppMask);
+ 			for (int idx : oppPlayers)
+ 				oppActions.push_back(extActions[idx]);
+ 		} else {
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/ExternalOpponent.h b/GigaLearnCPP/src/private/GigaLearnCPP/ExternalOpponent.h
+index 2d86494..c794127 100755
+--- a/GigaLearnCPP/src/private/GigaLearnCPP/ExternalOpponent.h
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/ExternalOpponent.h
+@@ -23,6 +23,10 @@ namespace GGL {
+ 		// the gauntlet forces 0. Sampling uses torch's global generator (ExternalSampling.h).
+ 		float temperature = 0.f;
+ 
++		// A bot whose controls our action table cannot express fills this in Act (one entry per global player, only the isOld ones
++		// are read); the caller then drives those cars with it (ApplyRawActions) instead of outActionIdx. Empty = table indices.
++		std::vector<RLGC::Action> rawActions;
++
+ 		virtual ~ExternalOpponent() = default;
+ 
+ 		// Largest team size (players per team) of an arena this bot can play in. The Learner leaves an arena that exceeds it
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/Fury/FuryBallPredictor.h b/GigaLearnCPP/src/private/GigaLearnCPP/Fury/FuryBallPredictor.h
+new file mode 100644
+index 0000000..8f8725a
+--- /dev/null
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/Fury/FuryBallPredictor.h
+@@ -0,0 +1,18 @@
++#pragma once
++// Adapter: Fury's observation asks for a ball trajectory from the current state; served by this repo's RocketSim v3 predictor.
++#include <RLGymCPP/Gamestates/BallPredictor.h>
++
++#include <memory>
++#include <vector>
++
++namespace GGLFury {
++	struct BallSlice { Vec pos, vel, angVel; };
++	struct BallTrajectory {
++		std::vector<BallSlice> slices; // slices[k] = k ticks ahead (0 = now)
++		float validUntil = 0;
++		const BallSlice& GetSliceAtTime(float time) const { // the original's expression, so the same tick is sampled
++			const int index = static_cast<int>(time / RLGC::CommonValues::TICK_TIME);
++			return slices[std::clamp(index, 0, static_cast<int>(slices.size()) - 1)];
++		}
++	};
++}
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/Fury/FuryOBSPadded200B.cpp b/GigaLearnCPP/src/private/GigaLearnCPP/Fury/FuryOBSPadded200B.cpp
+new file mode 100644
+index 0000000..ad8f613
+--- /dev/null
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/Fury/FuryOBSPadded200B.cpp
+@@ -0,0 +1,404 @@
++// From Fury by HappyBavarian07 (https://github.com/HappyBavarian07/FuryBotpack), MIT license (rlbot-run/fury/LICENSE).
++// Changes: namespace GGLFury, include paths, ball prediction through FuryBallPredictor.h.
++#include "FuryOBSPadded200B.h"
++#include <algorithm>
++#include <mutex>
++#include <random>
++#include <ranges>
++#include <utility>
++
++#include "KickoffFunctions.h"
++#include "RLGymCPP/Gamestates/StateUtil.h"
++
++namespace GGLFury {
++    using namespace RLGC;
++    static inline float SafeValue(const float v) {
++        return std::isfinite(v) ? v : 0.0f;
++    }
++
++    static inline Vec SafeVec(Vec v) {
++        v.x = SafeValue(v.x);
++        v.y = SafeValue(v.y);
++        v.z = SafeValue(v.z);
++        return v;
++    }
++
++    static inline Vec SafeUnit(const Vec &v) {
++        const float lenSq = v.LengthSq();
++        if (!std::isfinite(lenSq) || lenSq <= 0.000001f) {
++            return Vec(0, 0, 0);
++        }
++        const float invLen = 1.0f / std::sqrt(lenSq);
++        if (!std::isfinite(invLen)) {
++            return Vec(0, 0, 0);
++        }
++        return v * invLen;
++    }
++
++    FuryOBSPadded200B::FuryOBSPadded200B(
++        const int maxPlayers,
++        const Vec posCoef,
++        const float velCoef,
++        const float angVelCoef,
++        const bool includeKickoffData,
++        const bool includePredictionData,
++        const int predictionSteps,
++        const float predictionStepTime,
++        const bool includeGoalData
++    ) : posCoef(posCoef),
++        velCoef(velCoef),
++        angVelCoef(angVelCoef),
++        maxPlayers(maxPlayers),
++        includeKickoffData(includeKickoffData),
++        includePredictionData(includePredictionData),
++        predictionSteps(predictionSteps),
++        predictionStepTime(predictionStepTime),
++        includeGoalData(includeGoalData),
++        includeModeContextData(false) {
++    }
++
++    void FuryOBSPadded200B::Reset(const GameState &initialState) {
++        ObsBuilder::Reset(initialState);
++        localTrajectoryValid = false;
++        cachedLocalTrajectoryTick = 0;
++        cachedLocalTrajectoryHorizon = 0.0f;
++    }
++
++    void FuryOBSPadded200B::AddKickoffData(FList &obs, const Player &player, const GameState &state,
++                                       const bool inv) const {
++        // Add kickoff active flag (1.0 = kickoff, 0.0 = normal) or just the states normalized
++        obs += KickoffFunctions::IsKickoffResult(state).NormalizeKickoffState();
++
++        const Vec ball = state.ball.pos;
++        const float distToBall = SafeValue((player.pos - ball).Length());
++        obs += SafeValue(distToBall * posCoef.x);
++
++        // Determine if this player is designated kickoff player and give the model the role
++        // Leftmost = closest to ball, tie-breaker goes to player with lower X coordinate
++        obs += KickoffFunctions::GetPlayerKickoffRoleInt(state, player.team, player) / 3.0f;
++
++        //if (KickoffFunctions::IsKickoffResult(state) != KickoffState::Inactive) {
++        const Vec playerInvPos = SafeVec(InvertVec(player.pos, inv));
++        float minSpawnDist = FLT_MAX;
++        for (const auto &spawn: RLConst::CAR_SPAWN_LOCATIONS_SOCCAR) {
++            const auto spawnVec = Vec(spawn.x, spawn.y, RLConst::CAR_SPAWN_REST_Z);
++            if (const float dist = SafeValue((playerInvPos - spawnVec).Length()); dist < minSpawnDist) {
++                minSpawnDist = dist;
++            }
++        }
++        obs += SafeValue(minSpawnDist * posCoef.x);
++        //} else {
++        //    obs += 0.0f;
++        //}
++    }
++
++    void FuryOBSPadded200B::AddGoalData(FList &obs, const Player &player, const GameState &state, bool inv) const {
++        const Vec playerPos = SafeVec(InvertVec(player.pos, inv));
++        const Vec ballPos = SafeVec(InvertVec(state.ball.pos, inv));
++        const Vec ballVel = SafeVec(InvertVec(state.ball.vel, inv));
++
++        constexpr Vec ownGoalPos = CommonValues::BLUE_GOAL_BACK;
++        constexpr Vec enemyGoalPos = CommonValues::ORANGE_GOAL_BACK;
++
++        const float distToOwnGoal = SafeValue((playerPos - ownGoalPos).Length());
++        obs += SafeValue(distToOwnGoal * posCoef.x);
++
++        const float distToEnemyGoal = SafeValue((playerPos - enemyGoalPos).Length());
++        obs += SafeValue(distToEnemyGoal * posCoef.x);
++
++        const float ballDistToEnemyGoal = SafeValue((ballPos - enemyGoalPos).Length());
++        obs += SafeValue(ballDistToEnemyGoal * posCoef.x);
++
++        const Vec ballToEnemyGoal = SafeUnit(enemyGoalPos - ballPos);
++        const float ballSpeedTowardsGoal = SafeValue(ballVel.Dot(ballToEnemyGoal));
++        obs += SafeValue(ballSpeedTowardsGoal * velCoef);
++
++        const Vec ballToOwnGoal = SafeUnit(ownGoalPos - ballPos);
++        const float ballSpeedTowardsOwnGoal = SafeValue(ballVel.Dot(ballToOwnGoal));
++        obs += SafeValue(ballSpeedTowardsOwnGoal * velCoef);
++    }
++
++    void FuryOBSPadded200B::AddPredictionData(FList &obs, const GameState &state, const bool inv) const {
++        const BallTrajectory *trajectory = nullptr;
++        const float requestedHorizon = predictionStepTime * static_cast<float>(std::max(1, predictionSteps));
++        {
++
++            const bool needsRefresh = !localTrajectoryValid ||
++                                      cachedLocalTrajectory.slices.empty() ||
++                                      cachedLocalTrajectoryTick != state.lastTickCount ||
++                                      cachedLocalTrajectoryHorizon + 0.0001f < requestedHorizon;
++            if (needsRefresh) {
++                const int ticks = std::max(1, static_cast<int>(std::ceil(requestedHorizon / CommonValues::TICK_TIME)));
++                if (!localBallPredictor)
++                    localBallPredictor = std::make_unique<RLGC::BallPredictor>(GameMode::SOCCAR, ticks + 1);
++                localBallPredictor->Update(state.ball, state.lastTickCount);
++                cachedLocalTrajectory.slices.clear();
++                for (const BallState& b : localBallPredictor->pred)
++                    cachedLocalTrajectory.slices.push_back({ b.pos, b.vel, b.angVel });
++                cachedLocalTrajectory.slices[0] = { state.ball.pos, state.ball.vel, state.ball.angVel };
++                cachedLocalTrajectory.validUntil = ticks * CommonValues::TICK_TIME;
++                cachedLocalTrajectoryTick = state.lastTickCount;
++                cachedLocalTrajectoryHorizon = cachedLocalTrajectory.validUntil;
++                localTrajectoryValid = true;
++            }
++            trajectory = &cachedLocalTrajectory;
++        }
++
++        for (int step = 0; step < predictionSteps; ++step) {
++            const float targetTime = predictionStepTime * static_cast<float>(step + 1);
++            Vec predPos = state.ball.pos;
++            Vec predVel = state.ball.vel;
++
++            if (trajectory && !trajectory->slices.empty()) {
++                const BallSlice &slice = trajectory->GetSliceAtTime(targetTime);
++                predPos = slice.pos;
++                predVel = slice.vel;
++            }
++
++            const Vec safePos = SafeVec(InvertVec(predPos, inv));
++            const Vec safeVel = SafeVec(InvertVec(predVel, inv));
++            obs += safePos * posCoef;
++            obs += safeVel * velCoef;
++        }
++    }
++
++    Vec FuryOBSPadded200B::GetNearestTeammateDirection(const Player &player, const GameState &state) {
++        float minDistSq = FLT_MAX;
++        Vec minDirection(0, 0, 0);
++
++        // find nearest teammate and the direciton
++        for (const auto &other: state.players) {
++            if (other.carId == player.carId || other.team != player.team) {
++                continue;
++            }
++
++            const Vec direction = other.pos - player.pos;
++            const float distSq = direction.LengthSq();
++            if (distSq < minDistSq) {
++                minDistSq = distSq;
++                minDirection = direction;
++            }
++        }
++
++        if (minDistSq > 0.000001f) {
++            const float invDist = 1.0f / std::sqrt(minDistSq);
++            return minDirection * invDist;
++        }
++
++        return Vec(0, 0, 0);
++    }
++
++
++    void FuryOBSPadded200B::AddPlayerToObs(FList &obs, const Player &player, const bool inv, const PhysState &ball,
++                                       const GameState &state) {
++        // Get player physics state (inverted for orange team)
++        auto [pos, rotMat, vel, angVel] = InvertPhys(player, inv);
++        pos = SafeVec(pos);
++        vel = SafeVec(vel);
++        angVel = SafeVec(angVel);
++        rotMat.forward = SafeVec(rotMat.forward);
++        rotMat.up = SafeVec(rotMat.up);
++
++        // Basic player state
++        obs += pos * posCoef;
++        obs += rotMat.forward;
++        obs += rotMat.up;
++        obs += vel * velCoef;
++        obs += angVel * angVelCoef;
++        obs += SafeVec(rotMat.Dot(angVel)) * angVelCoef;
++
++        // Ball position/velocity relative to player (in player's local space)
++        // NOTE: Training used rotMat (inverted for orange), so we must keep that for consistency
++        Vec toBallWorld = ball.pos - pos;
++        Vec localBallPos = SafeVec(rotMat.Dot(toBallWorld));
++        Vec localBallVel = SafeVec(rotMat.Dot(ball.vel - vel));
++
++        obs += localBallPos * posCoef;
++        obs += localBallVel * velCoef;
++
++        // Player status flags
++        float boostNormalized = SafeValue(player.boost) / 100.0f;
++        boostNormalized = std::clamp(boostNormalized, 0.0f, 1.0f);
++        obs += boostNormalized;
++        obs += player.isOnGround ? 1.0f : 0.0f;
++        obs += player.HasFlipOrJump() ? 1.0f : 0.0f;
++        obs += player.HasFlipReset() ? 1.0f : 0.0f;
++        obs += player.isDemoed ? 1.0f : 0.0f;
++        obs += player.hasJumped ? 1.0f : 0.0f;
++
++        // Direction vectors to goals (for offensive/defensive awareness)
++
++        constexpr Vec ownGoal = CommonValues::BLUE_GOAL_BACK;
++        constexpr Vec enemyGoal = CommonValues::ORANGE_GOAL_BACK;
++
++        const Vec toOwnGoalVec = ownGoal - pos;
++        const Vec toEnemyGoalVec = enemyGoal - pos;
++
++        obs += SafeUnit(toOwnGoalVec);
++        obs += SafeUnit(toEnemyGoalVec);
++
++        Vec teammateDir = GetNearestTeammateDirection(player, state);
++        teammateDir = SafeVec(InvertVec(teammateDir, inv));
++        obs += teammateDir;
++    }
++
++    void FuryOBSPadded200B::BuildObsInto(const Player &player, const GameState &state, FList &result) {
++        result.clear();
++        result.reserve(static_cast<size_t>(GetObsSize()));
++
++        const bool inv = player.team == Team::ORANGE;
++
++        auto ball = InvertPhys(state.ball, inv);
++        auto &pads = state.GetBoostPads(inv);
++        auto &padTimers = state.GetBoostPadTimers(inv);
++
++        result += SafeVec(ball.pos) * posCoef;
++        result += SafeVec(ball.vel) * velCoef;
++        result += SafeVec(ball.angVel) * angVelCoef;
++
++        for (int i = 0; i < RLGC::Action::ELEM_AMOUNT; ++i) {
++            result += SafeValue(player.prevAction[i]);
++        }
++
++        for (int i = 0; i < CommonValues::BOOST_LOCATIONS_AMOUNT; ++i) {
++            if (pads[i]) {
++                result += 1.f;
++            } else {
++                float timer = SafeValue(padTimers[i]);
++                timer = std::clamp(timer, 0.0f, 100.0f);
++                result += 1.f / (1.f + timer);
++            }
++        }
++
++        if (includeKickoffData) {
++            AddKickoffData(result, player, state, inv);
++        }
++
++        if (includePredictionData) {
++            AddPredictionData(result, state, inv);
++        }
++
++        if (includeGoalData) {
++            AddGoalData(result, player, state, inv);
++        }
++
++        AddPlayerToObs(result, player, inv, ball, state);
++
++        std::vector<std::tuple<float, uint32_t, FList> > teammates, opponents;
++        teammates.reserve(static_cast<size_t>(std::max(0, maxPlayers - 1)));
++        opponents.reserve(static_cast<size_t>(std::max(0, maxPlayers)));
++
++        const Vec ballPosInv = SafeVec(InvertVec(state.ball.pos, inv));
++
++        const auto makeDistanceKey = [&](const Player &other) {
++            Vec p = SafeVec(InvertVec(other.pos, inv));
++            float distSq = (p - ballPosInv).LengthSq();
++            if (!std::isfinite(distSq)) distSq = FLT_MAX;
++            return std::pair<float, uint32_t>(distSq, other.carId);
++        };
++
++        for (auto &otherPlayer: state.players) {
++            if (otherPlayer.carId == player.carId) {
++                continue;
++            }
++
++            FList playerObs = {};
++            playerObs.reserve(PLAYER_OBS_SIZE);
++            AddPlayerToObs(playerObs, otherPlayer, inv, ball, state);
++            auto key = makeDistanceKey(otherPlayer);
++            ((otherPlayer.team == player.team) ? teammates : opponents)
++                    .emplace_back(key.first, key.second, std::move(playerObs));
++        }
++
++        const size_t maxTeammates = static_cast<size_t>(std::max(0, maxPlayers - 1));
++        const size_t maxOpponents = static_cast<size_t>(std::max(0, maxPlayers));
++
++        if (teammates.size() > maxTeammates) {
++            static std::once_flag teammatesOverflowWarned;
++            std::call_once(teammatesOverflowWarned, [maxTeammates]() {
++                RG_LOG("FuryOBSPaddedOld: Too many teammates for Obs, truncating to " << maxTeammates);
++            });
++            teammates.resize(maxTeammates);
++        }
++
++        if (opponents.size() > maxOpponents) {
++            static std::once_flag opponentsOverflowWarned;
++            std::call_once(opponentsOverflowWarned, [maxOpponents]() {
++                RG_LOG("FuryOBSPaddedOld: Too many opponents for Obs, truncating to " << maxOpponents);
++            });
++            opponents.resize(maxOpponents);
++        }
++
++        auto sorter = [](const auto &a, const auto &b) {
++            if (std::get<0>(a) != std::get<0>(b))
++                return std::get<0>(a) < std::get<0>(b);
++            return std::get<1>(a) < std::get<1>(b);
++        };
++
++        std::ranges::sort(teammates, sorter);
++        std::ranges::sort(opponents, sorter);
++
++        FList emptyPlayerObs(PLAYER_OBS_SIZE, 0.0f);
++
++        for (const auto &t: teammates) {
++            result += std::get<2>(t);
++        }
++        for (size_t i = teammates.size(); i < maxTeammates; ++i) {
++            result += emptyPlayerObs;
++        }
++
++        for (const auto &o: opponents) {
++            result += std::get<2>(o);
++        }
++        for (size_t i = opponents.size(); i < maxOpponents; ++i) {
++            result += emptyPlayerObs;
++        }
++    }
++
++    FList FuryOBSPadded200B::BuildObs(const Player &player, const GameState &state) {
++        FList result;
++        BuildObsInto(player, state, result);
++        return result;
++    }
++
++    int FuryOBSPadded200B::GetObsSize() const {
++        // Calculate size based on components
++        int size = 0;
++
++        // Global ball state (position, velocity, angular velocity)
++        size += 3 + 3 + 3;
++
++        // Previous action (8 floats)
++        size += 8;
++
++        // Boost pad availability (34 pads)
++        size += CommonValues::BOOST_LOCATIONS_AMOUNT;
++
++        // Optional kickoff data (4 floats)
++        if (includeKickoffData)
++            size += 4;
++
++        // Optional prediction data (predictionSteps +� 6 floats)
++        if (includePredictionData)
++            size += predictionSteps * 6;
++
++        // Optional goal data (5 floats)
++        if (includeGoalData)
++            size += 5;
++
++        // PLAYER_OBS_SIZE should be like 39 here so just use a constant ig ??!
++        const int teammateCount = std::max(0, maxPlayers - 1);
++        const int opponentCount = std::max(0, maxPlayers);
++
++        // self
++        size += PLAYER_OBS_SIZE;
++
++        // max teammates - 1 * player obs size
++        size += teammateCount * PLAYER_OBS_SIZE;
++
++        // max opponents * player obs size
++        size += opponentCount * PLAYER_OBS_SIZE;
++
++        return size;
++    }
++}
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/Fury/FuryOBSPadded200B.h b/GigaLearnCPP/src/private/GigaLearnCPP/Fury/FuryOBSPadded200B.h
+new file mode 100644
+index 0000000..98c2cb0
+--- /dev/null
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/Fury/FuryOBSPadded200B.h
+@@ -0,0 +1,64 @@
++#pragma once
++// From Fury by HappyBavarian07 (https://github.com/HappyBavarian07/FuryBotpack), MIT license (rlbot-run/fury/LICENSE).
++// Changes: namespace GGLFury, include paths, ball prediction through FuryBallPredictor.h.
++#include "RLGymCPP/ObsBuilders/ObsBuilder.h"
++#include "FuryBallPredictor.h"
++
++namespace GGLFury {
++    using namespace RLGC;
++    inline Vec InvertVec(const Vec& vec, bool shouldInvert = true) { return shouldInvert ? Vec(-vec.x, -vec.y, vec.z) : vec; }
++    class FuryOBSPadded200B : public ObsBuilder {
++    public:
++        explicit FuryOBSPadded200B(
++            int maxPlayers,
++            Vec posCoef = Vec(1 / CommonValues::SIDE_WALL_X, 1 / CommonValues::BACK_WALL_Y,
++                              1 / CommonValues::CEILING_Z),
++            float velCoef = 1 / CommonValues::CAR_MAX_SPEED,
++            float angVelCoef = 1 / CommonValues::CAR_MAX_ANG_VEL,
++            bool includeKickoffData = true,
++            bool includePredictionData = true,
++            int predictionSteps = 4,
++            float predictionStepTime = 0.5f,
++            bool includeGoalData = true
++        );
++
++        void Reset(const GameState &initialState) override;
++
++        void BuildObsInto(const Player &player, const GameState &state, FList &result);
++
++        FList BuildObs(const Player &player, const GameState &state) override;
++
++        int GetObsSize() const;
++
++    private:
++        static constexpr int PLAYER_OBS_SIZE = 39;
++
++        void AddKickoffData(FList &obs, const Player &player, const GameState &state, bool inv) const;
++
++        void AddGoalData(FList &obs, const Player &player, const GameState &state, bool inv) const;
++
++        void AddPredictionData(FList &obs, const GameState &state, bool inv) const;
++
++        Vec GetNearestTeammateDirection(const Player &player, const GameState &state);
++
++        void AddPlayerToObs(FList &obs, const Player &player, bool inv, const PhysState &ball, const GameState &state);
++
++    private:
++        Vec posCoef;
++        float velCoef;
++        float angVelCoef;
++        int maxPlayers;
++        bool includeKickoffData;
++        bool includePredictionData;
++        int predictionSteps;
++        float predictionStepTime;
++        bool includeGoalData;
++        bool includeModeContextData;
++
++        mutable std::unique_ptr<RLGC::BallPredictor> localBallPredictor;
++        mutable BallTrajectory cachedLocalTrajectory;
++        mutable uint64_t cachedLocalTrajectoryTick = 0;
++        mutable float cachedLocalTrajectoryHorizon = 0.0f;
++        mutable bool localTrajectoryValid = false;
++    };
++}
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/Fury/KickoffFunctions.cpp b/GigaLearnCPP/src/private/GigaLearnCPP/Fury/KickoffFunctions.cpp
+new file mode 100644
+index 0000000..f095e02
+--- /dev/null
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/Fury/KickoffFunctions.cpp
+@@ -0,0 +1,547 @@
++// From Fury by HappyBavarian07 (https://github.com/HappyBavarian07/FuryBotpack), MIT license (rlbot-run/fury/LICENSE).
++// Changes: namespace GGLFury, include paths, ball prediction through FuryBallPredictor.h.
++#include "KickoffFunctions.h"
++#include <RLGymCPP/CommonValues.h>
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <mutex>
++#include <unordered_set>
++#include <vector>
++
++namespace GGLFury {
++    using namespace RLGC;
++    struct KickoffArenaCache {
++        static constexpr int MAX_PLAYERS = 6;
++
++        mutable std::recursive_mutex mutex;
++
++        KickoffResult cachedResult{};
++        uint64_t cachedTick = UINT64_MAX;
++
++        bool wasKickoff = false;
++        uint64_t lastPlayersLeftSpawnTick = 0;
++        uint64_t lastBallLeftSpawnTick = 0;
++        uint64_t kickoffStartedBeginTick = 0;
++        uint64_t movementCandidateTick = 0;
++        bool kickoffTimedOut = false;
++
++        uint32_t designatedBlue = UINT32_MAX;
++        uint32_t designatedOrange = UINT32_MAX;
++
++        bool wasDesignatedPlayer[MAX_PLAYERS] = {};
++        uint8_t roleAtStart[MAX_PLAYERS] = {};
++        bool touchedDuringKickoff[MAX_PLAYERS] = {};
++        float startDistToBall[MAX_PLAYERS] = {};
++        float startBoost[MAX_PLAYERS] = {};
++        float endDistToBall[MAX_PLAYERS] = {};
++        float endBoost[MAX_PLAYERS] = {};
++        bool startCaptured = false;
++        float outcomeRewardCache[MAX_PLAYERS] = {};
++        bool outcomeRewardCached[MAX_PLAYERS] = {};
++        bool outcomeRewardPaid[MAX_PLAYERS] = {};
++        bool kickoffJustEnded = false;
++        uint64_t lastKickoffEndTick = 0;
++        uint64_t outcomeEvaluationReadyTick = 0;
++        KickoffState outcomePrevState = KickoffState::Inactive;
++        KickoffState prevKickoffState = KickoffState::Inactive;
++        uint32_t designatedFirstTouch = UINT32_MAX;
++        bool firstTouchResolved = false;
++        bool firstTouchTied = false;
++        uint32_t designatedMaskBlue = UINT32_MAX;
++        uint32_t designatedMaskOrange = UINT32_MAX;
++        bool designatedMaskValid = false;
++        float ballSpeedAtKickoffEnd = 0.0f;
++        uint64_t followUpWindowEnd = 0;
++        bool followUpClaimed = false;
++        uint32_t followUpRecipient = UINT32_MAX;
++        int postKickoffWinner = -1;
++        bool postKickoffOppTouched = false;
++        bool outcomePending = false;
++        int outcomeWinnerTeam = -1;
++        bool outcomeWinnerDesignated = false;
++        bool outcomeByGoal = false;
++        bool postKickoffPenaltyPending[MAX_PLAYERS] = {};
++        uint64_t postKickoffTick = 0;
++        uint64_t possessionConfirmTick = 0;
++        bool possessionConfirmPending = false;
++        bool possessionConfirmPaid[MAX_PLAYERS] = {};
++        int possessionConfirmTeam = -1;
++
++        uint64_t lastPreStepTick = 0;
++
++        void Reset() {
++            cachedResult = KickoffResult{};
++            cachedTick = UINT64_MAX;
++            wasKickoff = false;
++            lastPlayersLeftSpawnTick = 0;
++            lastBallLeftSpawnTick = 0;
++            kickoffStartedBeginTick = 0;
++            movementCandidateTick = 0;
++            kickoffTimedOut = false;
++            designatedBlue = UINT32_MAX;
++            designatedOrange = UINT32_MAX;
++            std::memset(wasDesignatedPlayer, 0, sizeof(wasDesignatedPlayer));
++            std::memset(roleAtStart, 0, sizeof(roleAtStart));
++            std::memset(touchedDuringKickoff, 0, sizeof(touchedDuringKickoff));
++            std::memset(startDistToBall, 0, sizeof(startDistToBall));
++            std::memset(startBoost, 0, sizeof(startBoost));
++            std::memset(endDistToBall, 0, sizeof(endDistToBall));
++            std::memset(endBoost, 0, sizeof(endBoost));
++            startCaptured = false;
++            std::memset(outcomeRewardCache, 0, sizeof(outcomeRewardCache));
++            std::memset(outcomeRewardCached, 0, sizeof(outcomeRewardCached));
++            std::memset(outcomeRewardPaid, 0, sizeof(outcomeRewardPaid));
++            kickoffJustEnded = false;
++            lastKickoffEndTick = 0;
++            outcomeEvaluationReadyTick = 0;
++            outcomePrevState = KickoffState::Inactive;
++            prevKickoffState = KickoffState::Inactive;
++            designatedFirstTouch = UINT32_MAX;
++            firstTouchResolved = false;
++            firstTouchTied = false;
++            designatedMaskBlue = UINT32_MAX;
++            designatedMaskOrange = UINT32_MAX;
++            designatedMaskValid = false;
++            ballSpeedAtKickoffEnd = 0.0f;
++            followUpWindowEnd = 0;
++            followUpClaimed = false;
++            followUpRecipient = UINT32_MAX;
++            postKickoffWinner = -1;
++            postKickoffOppTouched = false;
++            outcomePending = false;
++            outcomeWinnerTeam = -1;
++            outcomeWinnerDesignated = false;
++            outcomeByGoal = false;
++            std::memset(postKickoffPenaltyPending, 0, sizeof(postKickoffPenaltyPending));
++            postKickoffTick = 0;
++            possessionConfirmTick = 0;
++            possessionConfirmPending = false;
++            std::memset(possessionConfirmPaid, 0, sizeof(possessionConfirmPaid));
++            possessionConfirmTeam = -1;
++            lastPreStepTick = 0;
++        }
++    };
++
++    static constexpr int MAX_ARENAS = 16384;
++    static constexpr uint32_t ARENA_HASH_MASK = MAX_ARENAS - 1;
++    static std::atomic<const Arena *> g_arenas[MAX_ARENAS];
++    static KickoffArenaCache g_arenaCaches[MAX_ARENAS];
++
++    static KickoffArenaCache &GetArenaCache(const Arena *arenaKey) {
++        if (!arenaKey) {
++            static KickoffArenaCache fallback;
++            return fallback;
++        }
++
++        thread_local const Arena *lastArena = nullptr;
++        thread_local KickoffArenaCache *lastCache = nullptr;
++        if (lastArena == arenaKey) {
++            return *lastCache;
++        }
++
++        // Fast open-addressed hash lookup with linear probing (Fibonacci pointer hash)
++        uint32_t h = static_cast<uint32_t>(((reinterpret_cast<uintptr_t>(arenaKey) >> 6) * 0x9E3779B97F4A7C15ULL) & ARENA_HASH_MASK);
++        for (int probe = 0; probe < MAX_ARENAS; probe++) {
++            uint32_t idx = (h + probe) & ARENA_HASH_MASK;
++            const Arena *a = g_arenas[idx].load(std::memory_order_relaxed);
++            if (a == arenaKey) {
++                lastArena = arenaKey;
++                lastCache = &g_arenaCaches[idx];
++                return g_arenaCaches[idx];
++            }
++            if (a == nullptr) {
++                const Arena *expected = nullptr;
++                if (g_arenas[idx].compare_exchange_strong(expected, arenaKey)) {
++                    std::lock_guard<std::recursive_mutex> lock(g_arenaCaches[idx].mutex);
++                    g_arenaCaches[idx].Reset();
++                    lastArena = arenaKey;
++                    lastCache = &g_arenaCaches[idx];
++                    return g_arenaCaches[idx];
++                }
++                a = g_arenas[idx].load(std::memory_order_relaxed);
++                if (a == arenaKey) {
++                    lastArena = arenaKey;
++                    lastCache = &g_arenaCaches[idx];
++                    return g_arenaCaches[idx];
++                }
++            }
++        }
++        static KickoffArenaCache fallback;
++        return fallback;
++    }
++
++    void KickoffFunctions::ResetArenaCache(const Arena *arenaKey) {
++        auto &cache = GetArenaCache(arenaKey);
++        std::lock_guard<std::recursive_mutex> lock(cache.mutex);
++        cache.Reset();
++    }
++
++    static KickoffResult make_result(KickoffState s, uint64_t remaining = 0, bool timedOut = false) {
++        KickoffResult r{};
++        r.state = s;
++        r.remainingHoldTicks = remaining;
++        r.timedOut = timedOut;
++        return r;
++    }
++
++    KickoffResult KickoffFunctions::IsKickoffResult(const GameState &state) {
++        const uint64_t curTick = state.lastTickCount;
++        const Arena *arenaKey = state.lastArena;
++
++        auto &cache = GetArenaCache(arenaKey);
++        std::lock_guard<std::recursive_mutex> lock(cache.mutex);
++
++        auto resetKickoffCache = [&cache]() {
++            cache.wasKickoff = false;
++            cache.lastPlayersLeftSpawnTick = 0;
++            cache.lastBallLeftSpawnTick = 0;
++            cache.kickoffStartedBeginTick = 0;
++            cache.movementCandidateTick = 0;
++            cache.kickoffTimedOut = false;
++        };
++
++        if (cache.cachedTick != UINT64_MAX && curTick < cache.cachedTick) {
++            resetKickoffCache();
++        }
++
++        if (cache.cachedTick == curTick) {
++            return cache.cachedResult;
++        }
++
++        auto &arenaCache = cache;
++
++        constexpr float PLAYER_SPAWN_TOLERANCE = 50.0f;
++        constexpr float PLAYER_SPAWN_TOLERANCE_SQ = PLAYER_SPAWN_TOLERANCE * PLAYER_SPAWN_TOLERANCE;
++        constexpr float BALL_POS_TOLERANCE = 5.0f;
++        constexpr float BALL_VEL_MOVE_THRESHOLD = 20.0f;
++        constexpr float BALL_VEL_MOVE_THRESHOLD_SQ = BALL_VEL_MOVE_THRESHOLD * BALL_VEL_MOVE_THRESHOLD;
++        constexpr float PLAYER_HORIZ_VEL_THRESHOLD = 110.0f;
++        constexpr float PLAYER_HORIZ_VEL_THRESHOLD_SQ = PLAYER_HORIZ_VEL_THRESHOLD * PLAYER_HORIZ_VEL_THRESHOLD;
++        constexpr uint64_t PLAYER_MOVEMENT_CONFIRM_TICKS = 8;
++        constexpr uint64_t GRACE_HOLD_TICKS = 90;
++        constexpr float GRACE_CENTER_EXIT_RADIUS = 1400.0f;
++        constexpr float GRACE_CENTER_EXIT_RADIUS_SQ =
++                GRACE_CENTER_EXIT_RADIUS * GRACE_CENTER_EXIT_RADIUS;
++        constexpr uint64_t KICKOFF_TIMEOUT_TICKS = 540;
++
++        const Vec &b = state.ball.pos;
++        const bool ballAtSpawn = (std::abs(b.x) <= BALL_POS_TOLERANCE && std::abs(b.y) <= BALL_POS_TOLERANCE &&
++                                  std::abs(b.z - RLConst::BALL_REST_Z) <= BALL_POS_TOLERANCE);
++        const bool ballIsMoving = state.ball.vel.LengthSq() > BALL_VEL_MOVE_THRESHOLD_SQ;
++
++        bool allPlayersNearSpawn = true;
++        bool allPlayersOnSpawn = true;
++        for (const auto &player: state.players) {
++            const float px = player.pos.x;
++            const float py = player.pos.y;
++            const float pz = player.pos.z;
++            const float teamFlip = (player.team == Team::ORANGE) ? -1.0f : 1.0f;
++
++            bool nearSomeSpawn = false;
++            for (const auto &spawn: RLConst::CAR_SPAWN_LOCATIONS_SOCCAR) {
++                const float sx = spawn.x * teamFlip;
++                const float sy = spawn.y * teamFlip;
++
++                const float dx = px - sx;
++                const float dy = py - sy;
++                const float dz = pz - RLConst::CAR_SPAWN_REST_Z;
++
++                if (dx * dx + dy * dy + dz * dz < PLAYER_SPAWN_TOLERANCE_SQ) {
++                    nearSomeSpawn = true;
++                    break;
++                }
++            }
++            if (!nearSomeSpawn) {
++                allPlayersNearSpawn = false;
++                allPlayersOnSpawn = false;
++                break;
++            }
++
++            const float playerHorizSpeedSq = player.vel.x * player.vel.x + player.vel.y * player.vel.y;
++            if (playerHorizSpeedSq > PLAYER_HORIZ_VEL_THRESHOLD_SQ) {
++                allPlayersOnSpawn = false;
++            }
++        }
++
++        const bool kickoffLikeFrame = allPlayersNearSpawn && ballAtSpawn && !ballIsMoving;
++
++        if (kickoffLikeFrame) {
++            if (!arenaCache.wasKickoff || arenaCache.lastPlayersLeftSpawnTick != 0) {
++                arenaCache.wasKickoff = true;
++                arenaCache.lastPlayersLeftSpawnTick = 0;
++                arenaCache.lastBallLeftSpawnTick = 0;
++                arenaCache.kickoffStartedBeginTick = 0;
++                arenaCache.movementCandidateTick = 0;
++                arenaCache.kickoffTimedOut = false;
++            }
++        }
++
++        const bool initialDetected = allPlayersOnSpawn && ballAtSpawn;
++
++        KickoffResult result = make_result(KickoffState::Inactive, 0, false);
++
++        if (initialDetected && (!arenaCache.wasKickoff || arenaCache.lastPlayersLeftSpawnTick == 0)) {
++            arenaCache.wasKickoff = true;
++            arenaCache.lastPlayersLeftSpawnTick = 0;
++            arenaCache.lastBallLeftSpawnTick = 0;
++            arenaCache.kickoffStartedBeginTick = 0;
++            arenaCache.movementCandidateTick = 0;
++            arenaCache.kickoffTimedOut = false;
++            result = make_result(KickoffState::KickoffRest, 0, false);
++        } else if (!arenaCache.wasKickoff) {
++            result = make_result(KickoffState::Inactive, 0, false);
++        } else {
++            const bool ballLeftSpawn = !ballAtSpawn || ballIsMoving;
++
++            if (!ballLeftSpawn) {
++                if (!allPlayersOnSpawn && arenaCache.lastPlayersLeftSpawnTick == 0) {
++                    if (arenaCache.movementCandidateTick == 0) {
++                        arenaCache.movementCandidateTick = curTick;
++                    }
++                    if (curTick - arenaCache.movementCandidateTick >= PLAYER_MOVEMENT_CONFIRM_TICKS) {
++                        arenaCache.lastPlayersLeftSpawnTick = curTick;
++                        if (arenaCache.kickoffStartedBeginTick == 0) {
++                            arenaCache.kickoffStartedBeginTick = curTick;
++                        }
++                    }
++                } else if (allPlayersOnSpawn) {
++                    arenaCache.movementCandidateTick = 0;
++                }
++
++                if (arenaCache.lastPlayersLeftSpawnTick == 0) {
++                    result = make_result(KickoffState::KickoffRest, 0, false);
++                } else {
++                    if (arenaCache.kickoffStartedBeginTick == 0) {
++                        arenaCache.kickoffStartedBeginTick = arenaCache.lastPlayersLeftSpawnTick;
++                    }
++
++                    const uint64_t kickoffDuration = curTick - arenaCache.kickoffStartedBeginTick;
++                    if (kickoffDuration >= KICKOFF_TIMEOUT_TICKS) {
++                        arenaCache.kickoffTimedOut = true;
++                        if (arenaCache.lastBallLeftSpawnTick == 0) {
++                            arenaCache.lastBallLeftSpawnTick = curTick;
++                        }
++                        uint64_t elapsed = curTick - arenaCache.lastBallLeftSpawnTick;
++                        const float ballCenterDistSq = b.x * b.x + b.y * b.y;
++                        if (elapsed < GRACE_HOLD_TICKS &&
++                            ballCenterDistSq <= GRACE_CENTER_EXIT_RADIUS_SQ) {
++                            result = make_result(KickoffState::KickoffGrace, GRACE_HOLD_TICKS - elapsed, true);
++                        } else {
++                            resetKickoffCache();
++                            result = make_result(KickoffState::Inactive, 0, false);
++                        }
++                    } else {
++                        result = make_result(KickoffState::KickoffStarted, 0, false);
++                    }
++                }
++            } else {
++                if (arenaCache.lastBallLeftSpawnTick == 0) {
++                    arenaCache.lastBallLeftSpawnTick = curTick;
++                    result = make_result(KickoffState::KickoffGrace, GRACE_HOLD_TICKS, arenaCache.kickoffTimedOut);
++                } else {
++                    uint64_t elapsed = curTick - arenaCache.lastBallLeftSpawnTick;
++                    const float ballCenterDistSq = b.x * b.x + b.y * b.y;
++                    if (elapsed < GRACE_HOLD_TICKS &&
++                        ballCenterDistSq <= GRACE_CENTER_EXIT_RADIUS_SQ) {
++                        result = make_result(KickoffState::KickoffGrace, GRACE_HOLD_TICKS - elapsed,
++                                             arenaCache.kickoffTimedOut);
++                    } else {
++                        resetKickoffCache();
++                        result = make_result(KickoffState::Inactive, 0, false);
++                    }
++                }
++            }
++        }
++
++        cache.prevKickoffState = result.state;
++        cache.cachedTick = curTick;
++        cache.cachedResult = result;
++
++
++        if (result.state != KickoffState::Inactive &&
++            (cache.designatedBlue == UINT32_MAX || cache.designatedOrange == UINT32_MAX)) {
++            cache.designatedBlue = GetDesignatedKickoffPlayer(state, Team::BLUE);
++            cache.designatedOrange = GetDesignatedKickoffPlayer(state, Team::ORANGE);
++        } else if (result.state == KickoffState::Inactive) {
++            cache.designatedBlue = UINT32_MAX;
++            cache.designatedOrange = UINT32_MAX;
++        }
++
++        return result;
++    }
++
++    struct KickoffSortEntry {
++        uint32_t carId;
++        float absCenterDist;
++        float teamLocalX;
++    };
++
++    static bool KickoffPriorityBetter(const KickoffSortEntry &a, const KickoffSortEntry &b) {
++        constexpr float MARGIN = 40.0f;
++        if (std::abs(a.absCenterDist - b.absCenterDist) > MARGIN) {
++            return a.absCenterDist < b.absCenterDist;
++        }
++        return a.teamLocalX > b.teamLocalX;
++    }
++
++    static KickoffSortEntry BuildKickoffSortEntry(const Player &player, Team team) {
++        const float teamFlip = (team == Team::ORANGE) ? -1.0f : 1.0f;
++        float bestSpawnDist = FLT_MAX;
++        float bestSpawnY = 0.0f;
++        for (const auto &spawn: RLConst::CAR_SPAWN_LOCATIONS_SOCCAR) {
++            const float sx = spawn.x * teamFlip;
++            const float sy = spawn.y * teamFlip;
++            const float dx = player.pos.x - sx;
++            const float dy = player.pos.y - sy;
++            const float d = dx * dx + dy * dy;
++            if (d < bestSpawnDist) {
++                bestSpawnDist = d;
++                bestSpawnY = std::abs(sy);
++            }
++        }
++
++        float localX = player.pos.x;
++        if (team == Team::ORANGE) {
++            localX = -localX;
++        }
++
++        return {player.carId, bestSpawnY, localX};
++    }
++
++    static uint32_t GetTopKickoffPriorityPlayer(const GameState &state, Team team) {
++        bool hasBest = false;
++        KickoffSortEntry best{};
++
++        for (const auto &p: state.players) {
++            if (p.team != team) {
++                continue;
++            }
++
++            const KickoffSortEntry current = BuildKickoffSortEntry(p, team);
++            if (!hasBest || KickoffPriorityBetter(current, best)) {
++                best = current;
++                hasBest = true;
++            }
++        }
++
++        return hasBest ? best.carId : UINT32_MAX;
++    }
++
++    uint32_t KickoffFunctions::GetDesignatedKickoffPlayer(const GameState &state, Team team) {
++        return GetTopKickoffPriorityPlayer(state, team);
++    }
++
++    std::pair<uint32_t, uint32_t> KickoffFunctions::GetDesignatedKickoffPlayersCached(const GameState &state) {
++        const uint64_t curTick = state.lastTickCount;
++        const Arena *arenaKey = state.lastArena;
++
++        auto &cache = GetArenaCache(arenaKey);
++        std::lock_guard<std::recursive_mutex> lock(cache.mutex);
++
++        if (cache.cachedTick != curTick) {
++            IsKickoffResult(state);
++        }
++
++        return {cache.designatedBlue, cache.designatedOrange};
++    }
++
++    static uint8_t ComputePlayerKickoffRoleInt(const GameState &state,
++                                               Team team,
++                                               uint32_t playerCarId,
++                                               uint32_t designatedCarId) {
++        int teammateCount = 0;
++        for (const auto &p: state.players) {
++            if (p.team == team) {
++                teammateCount++;
++            }
++        }
++
++        if (teammateCount <= 1) {
++            return 1;
++        }
++
++        if (playerCarId == designatedCarId) {
++            return 1;
++        }
++
++        static thread_local std::vector<KickoffSortEntry> nonDesignated;
++        nonDesignated.clear();
++        nonDesignated.reserve(static_cast<size_t>(std::max(teammateCount - 1, 0)));
++        for (const auto &p: state.players) {
++            if (p.team != team || p.carId == designatedCarId) {
++                continue;
++            }
++            nonDesignated.push_back(BuildKickoffSortEntry(p, team));
++        }
++
++        std::sort(nonDesignated.begin(), nonDesignated.end(), KickoffPriorityBetter);
++
++        for (size_t i = 0; i < nonDesignated.size(); i++) {
++            if (nonDesignated[i].carId == playerCarId) {
++                return i == 0 ? 2 : 3;
++            }
++        }
++
++        return 3;
++    }
++
++    std::string KickoffFunctions::GetPlayerKickoffRole(const GameState &state, const Team team, const Player &player) {
++        const uint8_t role = GetPlayerKickoffRoleInt(state, team, player);
++        if (role == 1) return "First-Man";
++        if (role == 2) return "Second-Man";
++        if (role == 3) return "Third-Man";
++        return "Inactive";
++    }
++
++    uint8_t KickoffFunctions::GetPlayerKickoffRoleInt(const GameState &state, const Team team, const Player &player) {
++        const uint64_t curTick = state.lastTickCount;
++        const Arena *arenaKey = state.lastArena;
++
++        auto &cache = GetArenaCache(arenaKey);
++        std::lock_guard<std::recursive_mutex> lock(cache.mutex);
++
++        if (cache.cachedTick != curTick) {
++            IsKickoffResult(state);
++        }
++
++        if (!cache.cachedResult.isActive() || cache.prevKickoffState == KickoffState::Inactive) {
++            return 0; // Inactive
++        }
++
++        int blueCount = 0;
++        int orangeCount = 0;
++        for (const auto &p: state.players) {
++            if (p.team == Team::BLUE) blueCount++;
++            else if (p.team == Team::ORANGE) orangeCount++;
++        }
++        const int myTeamSize = (team == Team::BLUE) ? blueCount : orangeCount;
++        const int oppTeamSize = (team == Team::BLUE) ? orangeCount : blueCount;
++        if (myTeamSize == 1 && oppTeamSize >= 2) {
++            return 0; // Inactive
++        }
++
++        auto [designatedBlue, designatedOrange] = GetDesignatedKickoffPlayersCached(state);
++        const uint32_t designated = (team == Team::BLUE) ? designatedBlue : designatedOrange;
++        return ComputePlayerKickoffRoleInt(state, team, player.carId, designated);
++    }
++
++    bool KickoffFunctions::IsPlayerDesignated(const GameState &state, const Player &player) {
++        int blueCount = 0;
++        int orangeCount = 0;
++        for (const auto &p: state.players) {
++            if (p.team == Team::BLUE) blueCount++;
++            else if (p.team == Team::ORANGE) orangeCount++;
++        }
++
++        const int myTeamSize = (player.team == Team::BLUE) ? blueCount : orangeCount;
++        const int oppTeamSize = (player.team == Team::BLUE) ? orangeCount : blueCount;
++
++        if (myTeamSize == 1 && oppTeamSize >= 2) {
++            return false;
++        }
++
++        auto [designatedBlue, designatedOrange] = GetDesignatedKickoffPlayersCached(state);
++        return (player.carId == designatedBlue || player.carId == designatedOrange);
++    }
++}
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/Fury/KickoffFunctions.h b/GigaLearnCPP/src/private/GigaLearnCPP/Fury/KickoffFunctions.h
+new file mode 100644
+index 0000000..ce66ef7
+--- /dev/null
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/Fury/KickoffFunctions.h
+@@ -0,0 +1,89 @@
++#pragma once
++// From Fury by HappyBavarian07 (https://github.com/HappyBavarian07/FuryBotpack), MIT license (rlbot-run/fury/LICENSE).
++// Changes: namespace GGLFury, include paths, ball prediction through FuryBallPredictor.h.
++#include <RLGymCPP/Gamestates/GameState.h>
++#include <cstdint>
++#include <string>
++#include <utility>
++
++namespace GGLFury {
++    using namespace RLGC;
++    enum class KickoffState {
++        Inactive = 0,
++        KickoffRest = 1,
++        KickoffStarted = 2,
++        KickoffGrace = 3
++    };
++
++    inline std::string KickoffStateToString(KickoffState s) {
++        switch (s) {
++            case KickoffState::Inactive: return "Inactive";
++            case KickoffState::KickoffRest: return "KickoffRest";
++            case KickoffState::KickoffStarted: return "KickoffStarted";
++            case KickoffState::KickoffGrace: return "KickoffGrace";
++        }
++        return "Unknown";
++    }
++
++    struct KickoffResult {
++        KickoffState state;
++        uint64_t remainingHoldTicks;
++        bool timedOut;
++
++        bool operator==(const KickoffState kickoff_state) const { return state == kickoff_state; }
++        bool isActive() const { return state != KickoffState::Inactive; }
++
++        float NormalizeKickoffState() const {
++            return static_cast<float>(state) / 3.0f;
++        }
++    };
++
++    struct KickoffTimingStats {
++        uint64_t restStartTick = 0;
++        uint64_t movementStartTick = 0;
++        uint64_t firstTouchTick = 0;
++        uint64_t endTick = 0;
++
++        float restDuration = 0.0f;
++        float approachDuration = 0.0f;
++        float contactToEndDuration = 0.0f;
++        float totalDuration = 0.0f;
++
++        bool hasMovementStart = false;
++        bool hasFirstTouch = false;
++        bool hasEnded = false;
++
++        void Reset() {
++            restStartTick = 0;
++            movementStartTick = 0;
++            firstTouchTick = 0;
++            endTick = 0;
++            restDuration = 0.0f;
++            approachDuration = 0.0f;
++            contactToEndDuration = 0.0f;
++            totalDuration = 0.0f;
++            hasMovementStart = false;
++            hasFirstTouch = false;
++            hasEnded = false;
++        }
++    };
++
++    class KickoffFunctions {
++    public:
++        static KickoffResult IsKickoffResult(const GameState &state);
++
++        /// Clears the per-arena kickoff tracking state. Offline tools that reuse one arena key
++        /// across many replays call this at each replay boundary.
++        static void ResetArenaCache(const Arena *arenaKey);
++
++        static uint32_t GetDesignatedKickoffPlayer(const GameState &state, Team team);
++
++        static std::pair<uint32_t, uint32_t> GetDesignatedKickoffPlayersCached(const GameState &state);
++
++        static std::string GetPlayerKickoffRole(const GameState &state, Team team, const Player &player);
++
++        static uint8_t GetPlayerKickoffRoleInt(const GameState &state, Team team, const Player &player);
++
++        static bool IsPlayerDesignated(const GameState &state, const Player &player);
++    };
++}
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/FuryOpponent.cpp b/GigaLearnCPP/src/private/GigaLearnCPP/FuryOpponent.cpp
+new file mode 100644
+index 0000000..e8e8bc9
+--- /dev/null
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/FuryOpponent.cpp
+@@ -0,0 +1,175 @@
++#include "FuryOpponent.h"
++#include "ExternalSampling.h"
++#include "Fury/FuryOBSPadded200B.h"
++#include "Fury/KickoffFunctions.h"
++#include "PPO/PPOLearner.h"
++
++#include <algorithm>
++#include <cmath>
++#include <set>
++
++using namespace RLGC;
++
++namespace {
++	// AdvancedActionOld::make_lookup_table(4, 5, 5, 7, true), from Fury (MIT)
++	std::vector<std::array<float, 8>> MakeTable() {
++		auto bins = [](int n, bool endpoint = true) {
++			std::vector<float> v(n);
++			for (int i = 0; i < n; ++i) {
++				const float t = (endpoint ? static_cast<float>(i) / (n - 1) : static_cast<float>(i) / n);
++				v[i] = -1.f + 2.f * t;
++			}
++			return v;
++		};
++		constexpr int subdivisions = 5, flipBins = 7;
++		std::vector<std::array<float, 8>> acts;
++		const auto thr = bins(4), str = bins(5);
++		for (float t : thr)
++			for (float s : str)
++				for (int b = 0; b < 2; ++b)
++					for (int h = 0; h < 2; ++h) {
++						if (b == 1 && t != 1.f) continue;
++						acts.push_back({ t, s, 0.f, s, 0.f, 0.f, (float)b, (float)h });
++					}
++		const int count = 1 + static_cast<int>(std::pow(2, subdivisions / 2));
++		const auto face1 = bins(count);
++		const float delta = (face1.size() > 1 ? face1[1] - face1[0] : 2.f / count);
++		std::vector<std::pair<float, float>> face;
++		for (float x : face1) for (float y : face1) face.emplace_back(x, y);
++		if (subdivisions % 2 == 1) {
++			std::vector<float> db(face1.begin(), face1.end() - 1);
++			for (auto& u : db) u += delta / 2.f;
++			for (float x : db) for (float y : db) face.emplace_back(x, y);
++		}
++		std::set<std::array<float, 3>> uniques;
++		std::vector<std::array<float, 3>> points;
++		for (auto& [fst, snd] : face)
++			for (int axis = 0; axis < 3; ++axis)
++				for (const int side : { -1, 1 }) {
++					std::array<float, 3> arr;
++					for (int d = 0; d < 3; ++d)
++						if (d == axis) arr[d] = static_cast<float>(side);
++						else arr[d] = (d == 0 ? fst : snd);
++					if (uniques.insert(arr).second) points.push_back(arr);
++				}
++		for (auto& p : points) {
++			const float pitch = p[0], yaw = p[1], roll = p[2];
++			if (pitch == 0 && roll == 0 && std::find(str.begin(), str.end(), yaw) != str.end()) continue;
++			for (int b = 0; b < 2; ++b)
++				acts.push_back({ (float)b, yaw, pitch, yaw, roll, 0.f, (float)b, 0.f });
++		}
++		auto flips = bins(flipBins, false);
++		flips.insert(flips.begin(), std::nanf(""));
++		for (const float ang : flips) {
++			float p = 0.f, r = 0.f;
++			if (!std::isnan(ang)) {
++				p = std::sin(ang);
++				r = std::cos(ang);
++				const float mag = std::max(std::abs(p), std::abs(r));
++				p /= mag;
++				r /= mag;
++			}
++			for (int b = 0; b < 2; ++b)
++				acts.push_back({ (float)b, 0.f, p, 0.f, r, 1.f, (float)b, 1.f });
++		}
++		acts.push_back({ 0, 0, 0, 1, -1, 1, 0, 1 });
++		acts.push_back({ 0, 0, 0, -1, 1, 1, 0, 1 });
++		return acts;
++	}
++}
++
++GGL::FuryOpponent::FuryOpponent(const std::string& modelFolder, torch::Device device) : device(device), table(MakeTable()) {
++	name = "Fury";
++	PartialModelConfig sharedHead, policy;
++	sharedHead.layerSizes = { 1536, 1536 };
++	sharedHead.addOutputLayer = false;
++	policy.layerSizes = { 1024, 1024, 1024 };
++	sharedHead.activationType = policy.activationType = ModelActivationType::RELU;
++	sharedHead.addLayerNorm = policy.addLayerNorm = true;
++	try {
++		PPOLearner::MakeModels(false, OBS, (int)table.size(), sharedHead, policy, {}, {}, device, models);
++		models.Load(modelFolder, false, false);
++	} catch (const std::exception& e) {
++		RG_ERR_CLOSE("FuryOpponent: failed to load SHARED_HEAD.lt/POLICY.lt from " << modelFolder << " (" << table.size() << " actions): " << e.what());
++	}
++	RG_LOG("FuryOpponent: model loaded from " << modelFolder << ", " << table.size() << " actions (Fury by HappyBavarian07, MIT)");
++}
++
++GGL::FuryOpponent::~FuryOpponent() {
++	for (Model* model : models)
++		delete model;
++}
++
++void GGL::FuryOpponent::BeginServe(int numPlayers) {
++	prev.assign(numPlayers, Row8{});
++	std::fill(started.begin(), started.end(), 0);
++}
++
++void GGL::FuryOpponent::Act(const std::vector<GameState>& states, const std::vector<bool>& isOld,
++	const std::vector<uint8_t>& prevArenaTerminals, std::vector<int>& outActionIdx) {
++
++	RG_NO_GRAD;
++	if (rawActions.size() != isOld.size())
++		rawActions.assign(isOld.size(), Action(0, 0, 0, 0, 0, 0, 0, 0));
++	if (prev.size() != isOld.size())
++		prev.assign(isOld.size(), Row8{});
++	if (builders.size() < states.size()) {
++		builders.resize(states.size());
++		started.resize(states.size(), 0);
++	}
++	std::vector<float> obs;
++	std::vector<int> who;
++	int global = 0;
++	for (int a = 0; a < (int)states.size(); a++) {
++		const GameState& gs = states[a];
++		const int n = (int)gs.players.size();
++		bool any = false;
++		for (int i = 0; i < n; i++)
++			any = any || isOld[global + i];
++		if (any) {
++			const bool fresh = !started[a] || (a < (int)prevArenaTerminals.size() && prevArenaTerminals[a] != 0);
++			if (!builders[a])
++				builders[a] = std::make_unique<GGLFury::FuryOBSPadded200B>(3,
++					Vec(1 / CommonValues::SIDE_WALL_X, 1 / CommonValues::BACK_NET_Y, 1 / CommonValues::CEILING_Z));
++			if (fresh) {
++				started[a] = 1;
++				builders[a]->Reset(gs);
++				GGLFury::KickoffFunctions::ResetArenaCache(gs.lastArena);
++				for (int i = 0; i < n; i++)
++					prev[global + i] = Row8{};
++			}
++			for (int i = 0; i < n; i++) {
++				if (!isOld[global + i])
++					continue;
++				Player p = gs.players[i];
++				const Row8& r = prev[global + i];
++				p.prevAction = Action(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
++				FList o = builders[a]->BuildObs(p, gs);
++				if ((int)o.size() != OBS)
++					RG_ERR_CLOSE("FuryOpponent: observation is " << o.size() << " floats, the net expects " << OBS);
++				obs.insert(obs.end(), o.begin(), o.end());
++				who.push_back(global + i);
++			}
++		}
++		global += n;
++	}
++	if (who.empty())
++		return;
++	const int64_t b = (int64_t)who.size();
++	std::vector<int> picks;
++	try {
++		auto tObs = torch::from_blob(obs.data(), { b, OBS }, torch::kFloat32).to(device);
++		auto tMask = torch::ones({ b, (int64_t)table.size() }, torch::TensorOptions().dtype(torch::kUInt8).device(device));
++		torch::Tensor t;
++		PPOLearner::InferActionsFromModels(models, tObs, tMask, temperature <= 0.f, temperature > 0.f ? temperature : 1.f, false, &t, nullptr);
++		picks = TENSOR_TO_VEC<int>(t.cpu());
++	} catch (const std::exception& e) {
++		RG_ERR_CLOSE("FuryOpponent::Act: inference failed (batch " << b << "): " << e.what());
++	}
++	for (int64_t i = 0; i < b; i++) {
++		const Row8& r = table[picks[i]];
++		prev[who[i]] = r;
++		rawActions[who[i]] = Action(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
++		outActionIdx[who[i]] = 0; // unused: the raw action drives the car
++	}
++}
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/FuryOpponent.h b/GigaLearnCPP/src/private/GigaLearnCPP/FuryOpponent.h
+new file mode 100644
+index 0000000..8508aea
+--- /dev/null
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/FuryOpponent.h
+@@ -0,0 +1,40 @@
++#pragma once
++#include "ExternalOpponent.h"
++#include "Util/Models.h"
++
++#include <array>
++#include <memory>
++
++namespace GGLFury { class FuryOBSPadded200B; }
++
++namespace GGL {
++
++	// Fury 200B by HappyBavarian07 (https://github.com/HappyBavarian07/FuryBotpack), MIT: its own observation and kickoff code (Fury/),
++	// its 380-row action table, and the shipped POLICY.lt / SHARED_HEAD.lt (shared head 1536x2, policy 1024x3, ReLU + LayerNorm, no mask).
++	// Trained at 8 ticks with a 7-tick delay: wrap it in DecimatedOpponent. Answers through `rawActions`.
++	// Boost pad timers are the sim's remaining cooldown (what it trained on); the packaged RLBot client passes the game's packet timer.
++	// Tried both on 2026-11-30 (128 games each against Nexto and Ripple): win rates 77/68% against 82/69%, no clear difference.
++	class FuryOpponent : public ExternalOpponent {
++	public:
++		static constexpr int OBS = 318;
++		using Row8 = std::array<float, 8>;
++
++		FuryOpponent(const std::string& modelFolder, torch::Device device);
++		~FuryOpponent() override;
++
++		int MaxTeamSize() const override { return 3; }
++		void BeginServe(int numPlayers) override;
++		void Act(const std::vector<RLGC::GameState>& states, const std::vector<bool>& isOld,
++			const std::vector<uint8_t>& prevArenaTerminals, std::vector<int>& outActionIdx) override;
++
++		const std::vector<Row8>& Table() const { return table; }
++
++	private:
++		torch::Device device;
++		ModelSet models;
++		std::vector<Row8> table;
++		std::vector<std::unique_ptr<GGLFury::FuryOBSPadded200B>> builders; // per arena
++		std::vector<Row8> prev;                                            // per global player
++		std::vector<uint8_t> started;                                      // per arena
++	};
++}
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/MatchLoop.h b/GigaLearnCPP/src/private/GigaLearnCPP/MatchLoop.h
+index db27e6f..73f9a42 100755
+--- a/GigaLearnCPP/src/private/GigaLearnCPP/MatchLoop.h
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/MatchLoop.h
+@@ -11,6 +11,8 @@
+ //            const std::vector<uint8_t>& prevArenaTerminals, std::vector<int>& outActionIdx);
+ // (GGL::ExternalOpponent already fits).
+ #include <RLGymCPP/EnvSet/EnvSet.h>
++#include "RawControls.h"
++#include <type_traits>
+ 
+ #include <algorithm>
+ #include <functional>
+@@ -92,6 +94,11 @@ namespace GGL {
+ 			std::vector<int> ext(numPlayers, 0);
+ 			A.Act(env.state.gameStates, isA, prevTerminals, ext);
+ 			B.Act(env.state.gameStates, isB, prevTerminals, ext);
++			ClearRawActions(env);
++			if constexpr (std::is_base_of_v<ExternalOpponent, CtrlA>)
++				ApplyRawActions(env, A, isA);
++			if constexpr (std::is_base_of_v<ExternalOpponent, CtrlB>)
++				ApplyRawActions(env, B, isB);
+ 			IList actions(ext.begin(), ext.end());
+ 			env.StepSecondHalf(actions, false);
+ 			if (mc.onStep)
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/RawControls.h b/GigaLearnCPP/src/private/GigaLearnCPP/RawControls.h
+new file mode 100644
+index 0000000..3ec4897
+--- /dev/null
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/RawControls.h
+@@ -0,0 +1,27 @@
++#pragma once
++#include "ExternalOpponent.h"
++
++#include <RLGymCPP/EnvSet/EnvSet.h>
++
++namespace GGL {
++
++	// Drives the cars of `mask` with bot->rawActions on the next EnvSet::StepSecondHalf (see ExternalOpponent::rawActions).
++	// Call ClearRawActions once per env step first, then this for every external bot that acted.
++	inline void ClearRawActions(RLGC::EnvSet& env) {
++		std::fill(env.controlOverrideMask.begin(), env.controlOverrideMask.end(), 0);
++	}
++	inline void ApplyRawActions(RLGC::EnvSet& env, const ExternalOpponent& bot, const std::vector<bool>& mask) {
++		if (bot.rawActions.empty())
++			return;
++		RG_ASSERT(bot.rawActions.size() == mask.size());
++		if (env.controlOverrideMask.size() != mask.size()) {
++			env.controlOverrideMask.assign(mask.size(), 0);
++			env.controlOverrides.assign(mask.size(), RLGC::Action{});
++		}
++		for (size_t i = 0; i < mask.size(); i++)
++			if (mask[i]) {
++				env.controlOverrideMask[i] = 1;
++				env.controlOverrides[i] = bot.rawActions[i];
++			}
++	}
++}
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/RippleOpponent.cpp b/GigaLearnCPP/src/private/GigaLearnCPP/RippleOpponent.cpp
+new file mode 100644
+index 0000000..973f6a3
+--- /dev/null
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/RippleOpponent.cpp
+@@ -0,0 +1,420 @@
++#include "RippleOpponent.h"
++#include "ExternalSampling.h"
++
++#include <cmath>
++#include <limits>
++
++using namespace RLGC;
++
++namespace {
++	constexpr int TICK_SKIP = 4;
++	constexpr float GOAL_THRESHOLD = 5215.5f, DODGE_DEADZONE = 0.5f;
++	// src/obs.py
++	constexpr float NORM[32] = { 2300, 2300, 2300, 2300, 2300, 2300, 6, 6, 6, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 1, 1, 12, 24, 150, 120, 1, 1, 1, 1, 1, 1, 1 };
++	constexpr float INVERT_TEAM[32] = { -1, -1, 1, -1, -1, 1, -1, -1, 1, -1, -1, 1, -1, -1, 1, -1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
++	constexpr float INVERT_SIDE[32] = { -1, 1, 1, -1, 1, 1, 1, -1, -1, -1, 1, 1, -1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
++	constexpr float INVERT_REL[32] = { 1, -1, 1, 1, -1, 1, -1, 1, -1, 1, -1, 1, 1, -1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, 1, 1, 1, 1 };
++	constexpr float INVERT_ACTIONS[8] = { 1, -1, 1, -1, -1, 1, 1, 1 };
++
++	// src/act.py make_lookup_table([-1, 0, 0.5, 1], 5, 5, 16)
++	std::vector<std::array<float, 8>> MakeTable() {
++		const double throttle[4] = { -1, 0, 0.5, 1 }, five[5] = { -1, -0.5, 0, 0.5, 1 };
++		std::vector<std::array<float, 8>> t;
++		auto add = [&](double thr, double steer, double pitch, double yaw, double roll, double jump, double boost, double hb) {
++			auto r = [](double v) { return (float)(std::nearbyint(v * 1000.0) / 1000.0); };
++			t.push_back({ r(thr), r(steer), r(pitch), r(yaw), r(roll), r(jump), r(boost), r(hb) });
++		};
++		for (double thr : throttle)
++			for (double steer : five)
++				for (int boost = 0; boost < 2; boost++)
++					for (int hb = 0; hb < 2; hb++) {
++						if (boost == 1 && thr != 1) continue;
++						add(thr, steer, 0, steer, 0, 0, boost, hb);
++					}
++		for (double pitch : five)
++			for (double yaw : five)
++				for (double roll : five) {
++					if (pitch == 0 && roll == 0) continue; // every yaw bin is a steer bin: duplicates of the ground rows
++					if (std::max({ std::abs(pitch), std::abs(yaw), std::abs(roll) }) < 1) continue;
++					for (int boost = 0; boost < 2; boost++)
++						add(boost, yaw, pitch, yaw, roll, 0, boost, 0);
++				}
++		for (int a = -1; a < 16; a++) { // -1 = the empty jump
++			double pitch = 0, roll = 0;
++			if (a >= 0) {
++				const double angle = (-1.0 + 2.0 * a / 16.0 + 1.0) * 3.14159265358979323846;
++				pitch = std::sin(angle);
++				roll = std::cos(angle);
++				const double m = std::max(std::abs(pitch), std::abs(roll));
++				pitch /= m;
++				roll /= m;
++			}
++			for (int boost = 0; boost < 2; boost++)
++				add(boost, 0, pitch, 0, roll, 1, boost, 1);
++		}
++		return t;
++	}
++
++	inline void Put(float* at, const Vec& v) { at[0] = v.x; at[1] = v.y; at[2] = v.z; }
++	// v @ rotation matrix: the vector in the car's frame (columns forward, right, up)
++	inline void ToLocal(float* v, const RotMat& r) {
++		const Vec w(v[0], v[1], v[2]);
++		v[0] = w.Dot(r.forward);
++		v[1] = w.Dot(r.right);
++		v[2] = w.Dot(r.up);
++	}
++}
++
++GGL::RippleOpponent::RippleOpponent(const std::string& modelPath, torch::Device device) : device(device), table(MakeTable()) {
++	name = "Ripple";
++	RG_ASSERT(table.size() == 276);
++	if (modelPath.empty())
++		return;
++	try {
++		model = torch::jit::load(modelPath, device);
++		model.eval();
++	} catch (const std::exception& e) {
++		RG_ERR_CLOSE("RippleOpponent: cannot load " << modelPath << ": " << e.what());
++	}
++	hasModel = true;
++	RG_LOG("RippleOpponent: model loaded from " << modelPath << " on " << device << ", " << table.size()
++		<< " actions (Ripple by Rolv, CC BY-NC-SA 4.0)");
++}
++
++void GGL::RippleOpponent::BeginServe(int numPlayers) {
++	for (auto& m : arenas)
++		m.ready = false;
++}
++
++void GGL::RippleOpponent::Reset(ArenaMemory& m, const GameState& gs, const std::vector<int>& controlled) {
++	m.ready = true;
++	m.controlled = controlled;
++	bool kickoff = gs.ball.pos.x == 0 && gs.ball.pos.y == 0;
++	for (const Player& p : gs.players)
++		kickoff = kickoff && std::abs(p.vel.x) < 10 && std::abs(p.vel.y) < 10 && std::abs(p.vel.z) < 10;
++	Row8 fill = {};
++	if (!kickoff)
++		fill.fill(std::numeric_limits<float>::quiet_NaN());
++	std::array<Row8, QUEUE> column;
++	column.fill(fill);
++	m.queue.assign(controlled.size(), column);
++	m.current.assign(controlled.size(), Row8{});
++	m.players.assign(gs.players.size(), PlayerMemory{});
++	std::fill(m.padTimers, m.padTimers + PADS, 0.f);
++	if (!m.predictor)
++		m.predictor = std::make_unique<BallPredictor>(GameMode::SOCCAR, PRED_TICKS + 1);
++}
++
++void GGL::RippleOpponent::UpdateTimers(ArenaMemory& m, const GameState& gs) {
++	const float dt = TICK_SKIP / 120.f;
++	for (int b = 0; b < PADS; b++) {
++		float& t = m.padTimers[b];
++		const bool available = gs.boostPads[b];
++		t -= dt;
++		if (available)
++			t = 0;
++		if (!available && t <= 0)
++			t = 6.f * (CommonValues::BOOST_LOCATIONS[b].z > 72) + 4.f;
++		t = RS_CLAMP(t, 0.f, 10.f);
++	}
++	for (auto& p : m.players)
++		p.demoTimer = RS_MAX(p.demoTimer - dt, 0.f);
++
++	for (int i = 0; i < (int)gs.players.size(); i++) {
++		PlayerMemory& s = m.players[i];
++		const bool onGround = gs.players[i].isOnGround;
++		Row8 last = {};
++		for (int v = 0; v < (int)m.controlled.size(); v++)
++			if (m.controlled[v] == i)
++				for (int d = 0; d < 8; d++) {
++					const float x = m.queue[v][QUEUE - 1][d];
++					last[d] = std::isnan(x) ? 0.f : x;
++				}
++		const bool jumpPressed = last[5] != 0 && s.prevPrev[5] == 0;
++
++		if (last[6] == 0 && s.boostTime == 12)
++			s.boostTime = 0;
++		else if (s.boostTime != 0 || last[6] != 0)
++			s.boostTime = RS_MIN(s.boostTime + TICK_SKIP, 12);
++		else
++			s.boostTime = 0;
++
++		if (s.prevOnGround && !s.isJumping)
++			s.hasJumped = false;
++		if (s.isJumping)
++			s.isJumping = s.jumpTime < 3 || (last[5] != 0 && s.jumpTime < 24);
++		else if (jumpPressed && s.prevOnGround) {
++			s.isJumping = true;
++			s.jumpTime = 0;
++		}
++		if (s.isJumping) {
++			s.hasJumped = true;
++			s.jumpTime = RS_MIN(s.jumpTime + TICK_SKIP, 24);
++		} else
++			s.jumpTime = 0;
++
++		if (onGround) {
++			s.hasDoubleJumped = s.hasFlipped = false;
++			s.airTime = s.flipTime = 0;
++			s.flipDir[0] = s.flipDir[1] = 0;
++		} else {
++			if (s.hasJumped && !s.isJumping)
++				s.airTime = RS_MIN(s.airTime + TICK_SKIP, 150);
++			else
++				s.airTime = 0;
++			if (s.hasJumped && jumpPressed && s.airTime < 150 && !s.hasDoubleJumped && !s.hasFlipped) {
++				if (std::abs(last[2]) + std::abs(last[3]) + std::abs(last[4]) >= DODGE_DEADZONE) {
++					s.flipTime = 0;
++					s.hasFlipped = true;
++					float x = -last[2], y = last[3] + last[4];
++					if (x != 0 || y != 0) {
++						const float n = std::sqrt(x * x + y * y);
++						x /= n;
++						y /= n;
++					}
++					s.flipDir[0] = x;
++					s.flipDir[1] = y;
++				} else
++					s.hasDoubleJumped = true;
++			}
++		}
++		if (s.hasFlipped)
++			s.flipTime = RS_MIN(s.flipTime + TICK_SKIP, 120);
++
++		// The original keeps this ramp in a BOOL array (src/obs.py), so both the rise and the decay store "non-zero": the feature
++		// reads 1 from the first update on. Copied, because it is what the shipped bot feeds its net.
++		s.handbrake = 1;
++		s.prevOnGround = onGround;
++	}
++}
++
++void GGL::RippleOpponent::Observe(int arena, const GameState& gs, const std::vector<int>& controlled, bool fresh, Obs* out) {
++	if (arena >= (int)arenas.size())
++		arenas.resize(arena + 1);
++	ArenaMemory& m = arenas[arena];
++	const int n = (int)gs.players.size();
++	if (n > PLAYERS)
++		RG_ERR_CLOSE("RippleOpponent: " << n << " players in one arena (at most " << PLAYERS << ")");
++	if (fresh || !m.ready || m.controlled != controlled || (int)m.players.size() != n)
++		Reset(m, gs, controlled);
++
++	// Ball now and at 1..5 s; a predicted ball that has entered a goal is held there, on the original's 4-tick grid
++	m.predictor->Update(gs.ball, gs.lastTickCount);
++	const auto& pred = m.predictor->pred;
++	int frozen = -1;
++	for (int t = TICK_SKIP; t <= PRED_TICKS && frozen < 0; t += TICK_SKIP)
++		if (std::abs(pred[t].pos.y) >= GOAL_THRESHOLD)
++			frozen = t;
++	float balls[BALLS][9];
++	for (int k = 0; k < BALLS; k++) {
++		const int t = k * 120;
++		const BallState& b = k == 0 ? gs.ball : pred[(frozen >= 0 && t > frozen) ? frozen : t];
++		Put(balls[k] + 0, b.pos);
++		Put(balls[k] + 3, b.vel);
++		Put(balls[k] + 6, b.angVel);
++	}
++
++	UpdateTimers(m, gs);
++
++	const bool isKickoff = gs.ball.pos.x == 0 && gs.ball.pos.y == 0;
++	float world[PLAYERS][MAIN_W] = {};
++	for (int i = 0; i < n; i++) {
++		const Player& p = gs.players[i];
++		PlayerMemory& s = m.players[i];
++		float* r = world[i];
++		Put(r + 0, p.pos);
++		Put(r + 3, p.vel);
++		Put(r + 6, p.angVel);
++		Put(r + 9, p.rotMat.forward);
++		Put(r + 12, p.rotMat.up);
++		r[15] = p.team == Team::ORANGE ? 1.f : -1.f;
++		if (p.isDemoed && s.demoTimer <= 0)
++			s.demoTimer = 3;
++		r[16] = s.demoTimer;
++		r[17] = p.isOnGround;
++		r[18] = !p.hasJumped;
++		r[19] = !p.hasFlipped && !p.hasDoubleJumped && p.airTimeSinceJump < 1.25f;
++		r[20] = RS_MIN(p.boost / 100.f, 2.f);
++		r[21] = (float)s.boostTime;
++		r[22] = (float)s.jumpTime;
++		r[23] = (float)s.airTime;
++		r[24] = (float)s.flipTime;
++		r[25] = s.handbrake;
++		r[26] = s.flipDir[0];
++		r[27] = s.flipDir[1];
++		for (int v = 0; v < (int)controlled.size(); v++)
++			if (controlled[v] == i)
++				for (const Row8& row : m.queue[v])
++					for (float x : row)
++						if (std::isnan(x))
++							r[28] = 1;
++		r[29] = isKickoff;
++	}
++
++	for (int v = 0; v < (int)controlled.size(); v++) {
++		const int self = controlled[v];
++		const Player& me = gs.players[self];
++		float rows[PLAYERS][MAIN_W];
++		std::copy(&world[0][0], &world[0][0] + PLAYERS * MAIN_W, &rows[0][0]);
++		for (int d = 0; d < MAIN_W; d++)
++			std::swap(rows[0][d], rows[self][d]);
++		Obs& o = out[v];
++		float* mine = rows[0];
++		for (int j = 1; j < PLAYERS; j++) {
++			for (int d = 0; d < 6; d++)
++				rows[j][d] -= mine[d];
++			for (int d = 0; d < 15; d += 3)
++				ToLocal(rows[j] + d, me.rotMat);
++		}
++		float b[BALLS][9];
++		for (int k = 0; k < BALLS; k++) {
++			for (int d = 0; d < 9; d++)
++				b[k][d] = balls[k][d] - (d < 6 ? mine[d] : 0.f);
++			for (int d = 0; d < 9; d += 3)
++				ToLocal(b[k] + d, me.rotMat);
++		}
++		for (int p = 0; p < PADS; p++) {
++			const Vec& loc = CommonValues::BOOST_LOCATIONS[p];
++			o.boosts[p][0] = loc.x - mine[0];
++			o.boosts[p][1] = loc.y - mine[1];
++			o.boosts[p][2] = loc.z - mine[2];
++			ToLocal(o.boosts[p], me.rotMat);
++			o.boosts[p][3] = 0.12f + 0.88f * (loc.z > 72);
++			o.boosts[p][4] = m.padTimers[p] / 10.f;
++		}
++		bool unknown = mine[28] != 0;
++		for (int q = 0; q < QUEUE; q++)
++			for (int d = 0; d < 8; d++)
++				o.actions[q][d] = unknown ? 0.f : m.queue[v][q][d];
++
++		if (me.team == Team::ORANGE) {
++			for (int d = 0; d < MAIN_W; d++)
++				mine[d] *= INVERT_TEAM[d];
++			for (int j = 1; j < PLAYERS; j++)
++				for (int d = 15; d < MAIN_W; d++)
++					rows[j][d] *= INVERT_TEAM[d];
++			mine[31] = 1;
++		}
++		if (mine[0] < 0) {
++			for (int k = 0; k < BALLS; k++)
++				for (int d = 0; d < 9; d++)
++					b[k][d] *= INVERT_REL[d];
++			for (int d = 0; d < MAIN_W; d++)
++				mine[d] *= INVERT_SIDE[d];
++			for (int j = 1; j < PLAYERS; j++)
++				for (int d = 0; d < MAIN_W; d++)
++					rows[j][d] *= INVERT_REL[d];
++			for (int p = 0; p < PADS; p++)
++				for (int d = 0; d < 3; d++)
++					o.boosts[p][d] *= INVERT_REL[d];
++			for (int q = 0; q < QUEUE; q++)
++				for (int d = 0; d < 8; d++)
++					o.actions[q][d] *= INVERT_ACTIONS[d];
++			mine[29] *= -1;
++			mine[30] = 1;
++		}
++
++		for (int d = 0; d < MAIN_W; d++)
++			o.main[d] = mine[d] / NORM[d];
++		for (int j = 1; j < PLAYERS; j++)
++			for (int d = 0; d < OTHER_W; d++)
++				o.others[j - 1][d] = rows[j][d] / NORM[d];
++		for (int k = 0; k < BALLS; k++)
++			for (int d = 0; d < 9; d++)
++				o.ball[k][d] = b[k][d] / NORM[d];
++		for (int p = 0; p < PADS; p++)
++			for (int d = 0; d < 3; d++)
++				o.boosts[p][d] /= NORM[d];
++	}
++
++	// As bot.py: after the timers, remember the action returned by the previous decision
++	for (int v = 0; v < (int)controlled.size(); v++)
++		m.players[controlled[v]].prevPrev = m.current[v];
++}
++
++GGL::RippleOpponent::Row8 GGL::RippleOpponent::Choose(int arena, int view, int actionIdx) {
++	ArenaMemory& m = arenas[arena];
++	auto& q = m.queue[view];
++	const Row8& chosen = table[actionIdx];
++	bool unknown = false;
++	for (const Row8& row : q)
++		for (float x : row)
++			unknown = unknown || std::isnan(x);
++	if (unknown)
++		q.fill(chosen);
++	const Row8 apply = q[QUEUE - 1];
++	for (int i = QUEUE - 1; i > 0; i--)
++		q[i] = q[i - 1];
++	q[0] = chosen;
++	m.current[view] = apply;
++	return apply;
++}
++
++void GGL::RippleOpponent::Act(const std::vector<GameState>& states, const std::vector<bool>& isOld,
++	const std::vector<uint8_t>& prevArenaTerminals, std::vector<int>& outActionIdx) {
++
++	RG_NO_GRAD;
++	RG_ASSERT(hasModel);
++	rawActions.assign(isOld.size(), Action(0, 0, 0, 0, 0, 0, 0, 0));
++	struct Slot { int arena, view, global; bool kickoff; };
++	std::vector<Slot> slots;
++	std::vector<Obs> obs;
++	obs.reserve(isOld.size());
++	int global = 0;
++	for (int a = 0; a < (int)states.size(); a++) {
++		const GameState& gs = states[a];
++		const int n = (int)gs.players.size();
++		std::vector<int> controlled;
++		for (int i = 0; i < n; i++)
++			if (isOld[global + i])
++				controlled.push_back(i);
++		if (!controlled.empty()) {
++			const bool fresh = a < (int)prevArenaTerminals.size() && prevArenaTerminals[a] != 0;
++			const size_t base = obs.size();
++			obs.resize(base + controlled.size());
++			Observe(a, gs, controlled, fresh, obs.data() + base);
++			const bool kickoff = gs.ball.pos.x == 0 && gs.ball.pos.y == 0;
++			for (int v = 0; v < (int)controlled.size(); v++)
++				slots.push_back({ a, v, global + controlled[v], kickoff });
++		}
++		global += n;
++	}
++	if (slots.empty())
++		return;
++
++	const int64_t b = (int64_t)slots.size();
++	std::vector<float> main, others, ball, actions, boosts;
++	for (const Obs& o : obs) {
++		main.insert(main.end(), o.main, o.main + MAIN_W);
++		others.insert(others.end(), &o.others[0][0], &o.others[0][0] + (PLAYERS - 1) * OTHER_W);
++		ball.insert(ball.end(), &o.ball[0][0], &o.ball[0][0] + BALLS * 9);
++		actions.insert(actions.end(), &o.actions[0][0], &o.actions[0][0] + QUEUE * 8);
++		boosts.insert(boosts.end(), &o.boosts[0][0], &o.boosts[0][0] + PADS * 5);
++	}
++	torch::Tensor picks, sampled;
++	try {
++		std::vector<torch::jit::IValue> in = {
++			torch::from_blob(main.data(), { b, MAIN_W }, torch::kFloat32).to(device),
++			torch::from_blob(others.data(), { b, PLAYERS - 1, OTHER_W }, torch::kFloat32).to(device),
++			torch::from_blob(ball.data(), { b, BALLS, 9 }, torch::kFloat32).to(device),
++			torch::from_blob(actions.data(), { b, QUEUE, 8 }, torch::kFloat32).to(device),
++			torch::from_blob(boosts.data(), { b, PADS, 5 }, torch::kFloat32).to(device) };
++		torch::Tensor logits = model.forward(in).toTensor();
++		picks = PickFromLogits(logits, temperature).cpu();
++		if (temperature <= 0.f)
++			for (const Slot& s : slots)
++				if (s.kickoff) {
++					sampled = PickFromLogits(logits, 1.f).cpu();
++					break;
++				}
++	} catch (const std::exception& e) {
++		RG_ERR_CLOSE("RippleOpponent::Act: forward failed (batch " << b << ", device " << device << "): " << e.what());
++	}
++	for (int64_t i = 0; i < b; i++) {
++		const Slot& s = slots[i];
++		const torch::Tensor& from = (s.kickoff && sampled.defined()) ? sampled : picks;
++		const Row8 row = Choose(s.arena, s.view, (int)from[i].item<int64_t>());
++		rawActions[s.global] = Action(row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7]);
++		outActionIdx[s.global] = 0; // unused: the raw action drives the car
++	}
++}
+diff --git a/GigaLearnCPP/src/private/GigaLearnCPP/RippleOpponent.h b/GigaLearnCPP/src/private/GigaLearnCPP/RippleOpponent.h
+new file mode 100644
+index 0000000..5b648e8
+--- /dev/null
++++ b/GigaLearnCPP/src/private/GigaLearnCPP/RippleOpponent.h
+@@ -0,0 +1,79 @@
++#pragma once
++#include "ExternalOpponent.h"
++
++#include <RLGymCPP/Gamestates/BallPredictor.h>
++#include <torch/script.h>
++
++#include <array>
++#include <memory>
++
++namespace GGL {
++
++	// Ripple v1.1 by Rolv (https://github.com/Rolv-Arild/Ripple-RLBot, commit 7ca4273), CC BY-NC-SA 4.0: a C++ port of its
++	// observation builder (src/obs.py), action table and six-slot action queue (src/act.py) and of its runtime order (src/bot.py).
++	// The model file is made from the shipped ONNX by tools/convert_ripple.py. Ripple's quirks are copied as they are (self flip
++	// direction is not mirrored, timers are estimated from its own actions), because it was trained with them.
++	//
++	// It decides every 4 ticks and its action takes effect six decisions later (its built-in reaction time), so the env MUST run
++	// tickSkip 4 and it must not be wrapped in DecimatedOpponent. Its 276 actions include half throttle and steer, which the
++	// DefaultAction table lacks: it answers through `rawActions` (see ExternalOpponent), not through outActionIdx.
++	//
++	// Selection: temperature <= 0 = argmax, except kickoffs (ball on the centre spot), which are sampled as the original does by
++	// default; > 0 = sample. The original's adaptive bandit between four selection modes is not ported.
++	class RippleOpponent : public ExternalOpponent {
++	public:
++		static constexpr int PLAYERS = 6, MAIN_W = 32, OTHER_W = 21, BALLS = 6, QUEUE = 6, PADS = 34;
++		static constexpr int PRED_TICKS = (BALLS - 1) * 120;
++		using Row8 = std::array<float, 8>;
++
++		struct Obs { // one controlled player, as the net takes it
++			float main[MAIN_W];
++			float others[PLAYERS - 1][OTHER_W];
++			float ball[BALLS][9];
++			float actions[QUEUE][8];
++			float boosts[PADS][5];
++		};
++
++		RippleOpponent(const std::string& modelPath, torch::Device device); // an empty path = no model (observation tests only)
++
++		int MaxTeamSize() const override { return 3; }
++		void BeginServe(int numPlayers) override;
++		void Act(const std::vector<RLGC::GameState>& states, const std::vector<bool>& isOld,
++			const std::vector<uint8_t>& prevArenaTerminals, std::vector<int>& outActionIdx) override;
++
++		// The two halves of a decision for one arena (Act uses them; the parity test drives them with recorded action choices).
++		// `controlled` = player indices in gs.players that this bot drives. `out` gets one Obs per controlled player.
++		void Observe(int arena, const RLGC::GameState& gs, const std::vector<int>& controlled, bool fresh, Obs* out);
++		// Queues the chosen action of controlled player number `view` and returns the action to apply now
++		Row8 Choose(int arena, int view, int actionIdx);
++
++		const std::vector<Row8>& Table() const { return table; }
++
++	private:
++		struct PlayerMemory { // indexed by player index in the arena
++			int boostTime = 0, jumpTime = 0, airTime = 0, flipTime = 0;
++			float handbrake = 0, flipDir[2] = {};
++			bool prevOnGround = false, isJumping = false, hasJumped = false, hasDoubleJumped = false, hasFlipped = false;
++			float demoTimer = 0;
++			Row8 prevPrev = {};
++		};
++		struct ArenaMemory {
++			bool ready = false;
++			std::vector<int> controlled;
++			std::vector<std::array<Row8, QUEUE>> queue; // per controlled player, newest first; NaN = unknown after a reset
++			std::vector<Row8> current;                  // the action returned last, per controlled player
++			std::vector<PlayerMemory> players;
++			float padTimers[PADS] = {};
++			std::unique_ptr<RLGC::BallPredictor> predictor;
++		};
++
++		torch::jit::script::Module model;
++		torch::Device device;
++		bool hasModel = false;
++		std::vector<Row8> table;
++		std::vector<ArenaMemory> arenas;
++
++		void Reset(ArenaMemory& m, const RLGC::GameState& gs, const std::vector<int>& controlled);
++		void UpdateTimers(ArenaMemory& m, const RLGC::GameState& gs);
++	};
++}
+diff --git a/GigaLearnCPP/src/public/GigaLearnCPP/Learner.cpp b/GigaLearnCPP/src/public/GigaLearnCPP/Learner.cpp
+index 235977f..48def4a 100644
+--- a/GigaLearnCPP/src/public/GigaLearnCPP/Learner.cpp
++++ b/GigaLearnCPP/src/public/GigaLearnCPP/Learner.cpp
+@@ -24,6 +24,9 @@
+ #include <private/GigaLearnCPP/NextoOpponent.h>
+ #include <private/GigaLearnCPP/GGLBotOpponent.h>
+ #include <private/GigaLearnCPP/DecimatedOpponent.h>
++#include <private/GigaLearnCPP/RippleOpponent.h>
++#include <private/GigaLearnCPP/FuryOpponent.h>
++#include <private/GigaLearnCPP/RawControls.h>
+ #include <private/GigaLearnCPP/TeacherDisagree.h>
+ #include <private/GigaLearnCPP/GraphedPolicy.h>
+ #include <RLGymCPP/TerminalConditions/NoTouchCondition.h>
+@@ -336,6 +339,12 @@ GGL::Learner::Learner(EnvCreateFn envCreateFn, LearnerConfig config, StepCallbac
+ 		for (auto& spec : config.externalOpponent.bots) {
+ 			if (spec.kind == ExternalBotKind::NEXTO)
+ 				externalOpps.push_back(std::make_shared<NextoOpponent>(spec.path, device));
++			else if (spec.kind == ExternalBotKind::RIPPLE) {
++				if (config.tickSkip != 4)
++					RG_ERR_CLOSE("Ripple decides every 4 ticks; it cannot play in a tickSkip " << config.tickSkip << " run");
++				externalOpps.push_back(std::make_shared<RippleOpponent>(spec.path, device));
++			} else if (spec.kind == ExternalBotKind::FURY)
++				externalOpps.push_back(std::make_shared<FuryOpponent>(spec.path, device));
+ 			else
+ 				externalOpps.push_back(std::make_shared<GGLBotOpponent>(
+ 					spec.kind == ExternalBotKind::GALACTUS_V2 ? GGLBotKind::GALACTUS_V2
+@@ -344,8 +353,9 @@ GGL::Learner::Learner(EnvCreateFn envCreateFn, LearnerConfig config, StepCallbac
+ 		}
+ 		if (config.externalOpponent.botTickSkip > 0 && config.externalOpponent.botTickSkip != config.tickSkip) {
+ 			for (auto& opp : externalOpps)
+-				opp = std::make_shared<DecimatedOpponent>(opp, config.tickSkip, config.actionDelay,
+-					config.externalOpponent.botTickSkip, config.externalOpponent.botActionDelay);
++				if (!std::dynamic_pointer_cast<RippleOpponent>(opp)) // trained at tickSkip 4, with its delay built in
++					opp = std::make_shared<DecimatedOpponent>(opp, config.tickSkip, config.actionDelay,
++						config.externalOpponent.botTickSkip, config.externalOpponent.botActionDelay);
+ 			RG_LOG("\tExternal opponents run at their trained rate: one decision per " << config.externalOpponent.botTickSkip
+ 				<< " ticks, latency " << config.externalOpponent.botActionDelay << " ticks (learner tickSkip " << config.tickSkip << ", actionDelay " << config.actionDelay << ")");
+ 		}
+@@ -2619,6 +2629,8 @@ void GGL::Learner::Start() {
+ 						}
+ 
+ 						envSet->StepFirstHalf(true);
++						if (!render)
++							ClearRawActions(*envSet); // raw controls (Ripple) last one step only; the viewer manages its own
+ 
+ 						Timer inferTimer = {};
+ 
+@@ -2662,6 +2674,7 @@ void GGL::Learner::Start() {
+ 								std::vector<int> extActions(numPlayers, 0);
+ 								externalOpps[externalOppIdx]->Act(envSet->state.gameStates, oldVersionPlayerMask,
+ 									extStartedFresh, extActions);
++								ApplyRawActions(*envSet, *externalOpps[externalOppIdx], oldVersionPlayerMask);
+ 								auto tExt = torch::tensor(extActions);
+ 								tOldActions = tExt.index_select(0, tOldPlayerIndices);
+ 							} else {
+diff --git a/GigaLearnCPP/src/public/GigaLearnCPP/LearnerConfig.h b/GigaLearnCPP/src/public/GigaLearnCPP/LearnerConfig.h
+index 35def51..23dcd3b 100644
+--- a/GigaLearnCPP/src/public/GigaLearnCPP/LearnerConfig.h
++++ b/GigaLearnCPP/src/public/GigaLearnCPP/LearnerConfig.h
+@@ -59,6 +59,8 @@ namespace GGL {
+ 		GALACTUS_V2,  // path = folder with SHARED_HEAD.lt + POLICY.lt
+ 		CHRONOS_V2,   // path = folder with SHARED_HEAD.lt + POLICY.lt
+ 		DICE,         // path = folder with SHARED_HEAD.lt + POLICY.lt (V1XT1/Dice-BotPackV5; 1v1 and 2v2 arenas only)
++		RIPPLE,       // path = the TorchScript file made by tools/convert_ripple.py (Rolv's Ripple v1.1, CC BY-NC-SA 4.0); needs tickSkip 4, answers with raw controls
++		FURY,         // path = folder with SHARED_HEAD.lt + POLICY.lt (HappyBavarian07/FuryBotpack, MIT); answers with raw controls, wrapped like the other 8-tick bots
+ 		PULSAR2,      // path = a packaged Pulsar2 release's checkpoint folder (SHARED_HEAD.lt + POLICY.lt), 6.x architecture and obs (278)
+ 	};
+ 	struct ExternalBotSpec {
+diff --git a/docs/NEW_OPPONENTS.md b/docs/NEW_OPPONENTS.md
+new file mode 100644
+index 0000000..f7ed05d
+--- /dev/null
++++ b/docs/NEW_OPPONENTS.md
+@@ -0,0 +1,17 @@
++# Opponent mix of 2026-12-01: Ripple and Fury added
++
++User: "Let's do it except keep nexto and leave seerv6 out." From the seven-bot benchmark (tools/bench_ratings.py in the porting copy):
++average ratings GalactusV2 1239, ChronosV2 1120, Pulsar2 1100, Fury 992, Ripple 990, SeerV6 863, Nexto 695.
++
++| | before | after |
++|---|---|---|
++| self-play | 56% | 56% |
++| old versions | 24% | 20% |
++| outside bots (serving) | 20%: Nexto, GalactusV2, ChronosV2, Pulsar2 | 24%: those four + Ripple, Fury (4% each) |
++
++Dice stays gauntlet-only. The gauntlet gains Ripple and Fury (7 bots): its mean is not comparable across the switch.
++Ripple: docs/RIPPLE_OPPONENT.md. Fury: github.com/HappyBavarian07/FuryBotpack (MIT), `FuryOpponent` + `Fury/`, model in
++rlbot-run/fury (with LICENSE / NOTICE, not committed). Fury was benchmarked at latency 7 and serves here at latency 4 like the other
++8-tick bots. It was not compared side by side with the original client.
++
++Revert: delete the Ripple and Fury blocks and the two share lines in `ConfigurePulsar3`, rebuild, restart.
+diff --git a/docs/RIPPLE_OPPONENT.md b/docs/RIPPLE_OPPONENT.md
+new file mode 100644
+index 0000000..2d640bf
+--- /dev/null
++++ b/docs/RIPPLE_OPPONENT.md
+@@ -0,0 +1,42 @@
++# Ripple v1.1 as an external opponent
++
++Ripple is by Rolv (https://github.com/Rolv-Arild/Ripple-RLBot, commit 7ca4273a891ab1d04d001b48cb86f1bc8914aa85), licensed
++CC BY-NC-SA 4.0: non-commercial, credit Rolv, share adaptations under the same licence. This port adapts its code. Keep
++`rlbot-run/ripple/{LICENSE,NOTICE}` beside the model; the model file is not committed.
++
++## Pieces
++- `RippleOpponent.{h,cpp}`: observation, 276-row action table, six-decision action queue (about 200 ms built-in reaction time).
++- `RawControls.h` + `ExternalOpponent::rawActions`: a bot can drive cars with raw controls (serve path, gauntlet, exploiter eval).
++- `ExternalBotKind::RIPPLE`: path = the `.pt`; the run must use tickSkip 4; never wrapped in DecimatedOpponent.
++- `tools/convert_ripple.py <ripple-v1.1.onnx> <out.pt>` (needs torch, onnx, onnxruntime).
++- `tools/ripple_parity.py <Ripple-RLBot checkout> <out.json>` (needs rlbot 2 beta, rlgym-compat, RocketSim 2.2.1), then
++  `GGL_RIPPLE_PARITY=<out.json> GGL_TEST_FILTER=Ripple_port GigaLearnTests`.
++- Match test: `GGL_RIPPLE_MODEL=... GGL_RIPPLE_PULSAR3=... GGL_RIPPLE_NEXTO=... GGL_RIPPLE_MODES=123 GGL_TEST_FILTER=Ripple_plays`.
++
++Not ported: the adaptive bandit between four selection modes. Argmax, except sampled kickoffs (as the original by default).
++Original quirks kept: the handbrake feature always reads 1 after the first update; flip direction is not mirrored.
++
++## Checks (2026-11-30)
++- Model rebuilt from ONNX: same top action on 1600/1600 random rows, max logit difference 1.6e-4.
++- Observation parity, 9600 steps against the original Python: main 4e-7, others 1e-6, boosts 2e-6, actions and applied controls
++  identical. Predicted ball positions (different RocketSim version): median 1 uu, p90 6, p99 98, max 3434.
++- 96 games per pairing (CPU, argmax, 120 s cap), Ripple wins / draws / losses; Pulsar3 = 22.535B; Nexto at latency 4:
++
++| | vs itself | vs Pulsar3 | vs Nexto |
++|---|---|---|---|
++| 1v1 | 52 / 0 / 44 | 53 / 0 / 43 | 64 / 0 / 32 |
++| 2v2 | 46 / 6 / 44 | 75 / 0 / 21 | 79 / 0 / 17 |
++| 3v3 | 42 / 10 / 44 | 81 / 0 / 15 | 76 / 3 / 17 |
++
++## Added to Pulsar3's opponent mix (user, 2026-11-30: "gauntlet and training", after the long-critic comparison)
++`ConfigurePulsar3` loads `../rlbot-run/ripple/ripple-v1.1.pt`; serving: Nexto, GalactusV2, ChronosV2, Pulsar2, Ripple share the 0.20
++(4% each); the gauntlet plays it too. CPU smoke on a checkpoint copy (12 iterations): loaded, served one training iteration (the bot
++did 79% of the touches, so its raw controls drove the cars), played the gauntlet in 1v1 / 2v2 / 3v3, no failure from it. GPU speed
++not measured.
++
++**Switch steps** (only after the comparison is scored and the user has chosen the lineage):
++1. `git apply patches/ripple-opponent-20261130.patch`; copy `ripple-v1.1.pt` into `rlbot-run/ripple/`.
++2. Build and test in `build-uneven` (full suite), back up `build/` binaries and `ExampleMain.cpp`, build `build/`, restart.
++3. Check the log: RippleOpponent loaded, gauntlet has 6 bots, `Ripple/Serve Iters` rises; note speed and GPU memory.
++4. Add Ripple to `tools/pulse.py`. Note: "Gauntlet/Mean Win %" and the bestgauntlet archive now include Ripple, so they are not
++   comparable with values from before the switch. Revert: delete the block in `ConfigurePulsar3`, rebuild, restart.
+diff --git a/rlbot-run/ripple/LICENSE b/rlbot-run/ripple/LICENSE
+new file mode 100644
+index 0000000..7cdbe0b
+--- /dev/null
++++ b/rlbot-run/ripple/LICENSE
+@@ -0,0 +1,438 @@
++Attribution-NonCommercial-ShareAlike 4.0 International
++
++=======================================================================
++
++Creative Commons Corporation ("Creative Commons") is not a law firm and
++does not provide legal services or legal advice. Distribution of
++Creative Commons public licenses does not create a lawyer-client or
++other relationship. Creative Commons makes its licenses and related
++information available on an "as-is" basis. Creative Commons gives no
++warranties regarding its licenses, any material licensed under their
++terms and conditions, or any related information. Creative Commons
++disclaims all liability for damages resulting from their use to the
++fullest extent possible.
++
++Using Creative Commons Public Licenses
++
++Creative Commons public licenses provide a standard set of terms and
++conditions that creators and other rights holders may use to share
++original works of authorship and other material subject to copyright
++and certain other rights specified in the public license below. The
++following considerations are for informational purposes only, are not
++exhaustive, and do not form part of our licenses.
++
++     Considerations for licensors: Our public licenses are
++     intended for use by those authorized to give the public
++     permission to use material in ways otherwise restricted by
++     copyright and certain other rights. Our licenses are
++     irrevocable. Licensors should read and understand the terms
++     and conditions of the license they choose before applying it.
++     Licensors should also secure all rights necessary before
++     applying our licenses so that the public can reuse the
++     material as expected. Licensors should clearly mark any
++     material not subject to the license. This includes other CC-
++     licensed material, or material used under an exception or
++     limitation to copyright. More considerations for licensors:
++    wiki.creativecommons.org/Considerations_for_licensors
++
++     Considerations for the public: By using one of our public
++     licenses, a licensor grants the public permission to use the
++     licensed material under specified terms and conditions. If
++     the licensor's permission is not necessary for any reason--for
++     example, because of any applicable exception or limitation to
++     copyright--then that use is not regulated by the license. Our
++     licenses grant only permissions under copyright and certain
++     other rights that a licensor has authority to grant. Use of
++     the licensed material may still be restricted for other
++     reasons, including because others have copyright or other
++     rights in the material. A licensor may make special requests,
++     such as asking that all changes be marked or described.
++     Although not required by our licenses, you are encouraged to
++     respect those requests where reasonable. More considerations
++     for the public:
++    wiki.creativecommons.org/Considerations_for_licensees
++
++=======================================================================
++
++Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
++Public License
++
++By exercising the Licensed Rights (defined below), You accept and agree
++to be bound by the terms and conditions of this Creative Commons
++Attribution-NonCommercial-ShareAlike 4.0 International Public License
++("Public License"). To the extent this Public License may be
++interpreted as a contract, You are granted the Licensed Rights in
++consideration of Your acceptance of these terms and conditions, and the
++Licensor grants You such rights in consideration of benefits the
++Licensor receives from making the Licensed Material available under
++these terms and conditions.
++
++
++Section 1 -- Definitions.
++
++  a. Adapted Material means material subject to Copyright and Similar
++     Rights that is derived from or based upon the Licensed Material
++     and in which the Licensed Material is translated, altered,
++     arranged, transformed, or otherwise modified in a manner requiring
++     permission under the Copyright and Similar Rights held by the
++     Licensor. For purposes of this Public License, where the Licensed
++     Material is a musical work, performance, or sound recording,
++     Adapted Material is always produced where the Licensed Material is
++     synched in timed relation with a moving image.
++
++  b. Adapter's License means the license You apply to Your Copyright
++     and Similar Rights in Your contributions to Adapted Material in
++     accordance with the terms and conditions of this Public License.
++
++  c. BY-NC-SA Compatible License means a license listed at
++     creativecommons.org/compatiblelicenses, approved by Creative
++     Commons as essentially the equivalent of this Public License.
++
++  d. Copyright and Similar Rights means copyright and/or similar rights
++     closely related to copyright including, without limitation,
++     performance, broadcast, sound recording, and Sui Generis Database
++     Rights, without regard to how the rights are labeled or
++     categorized. For purposes of this Public License, the rights
++     specified in Section 2(b)(1)-(2) are not Copyright and Similar
++     Rights.
++
++  e. Effective Technological Measures means those measures that, in the
++     absence of proper authority, may not be circumvented under laws
++     fulfilling obligations under Article 11 of the WIPO Copyright
++     Treaty adopted on December 20, 1996, and/or similar international
++     agreements.
++
++  f. Exceptions and Limitations means fair use, fair dealing, and/or
++     any other exception or limitation to Copyright and Similar Rights
++     that applies to Your use of the Licensed Material.
++
++  g. License Elements means the license attributes listed in the name
++     of a Creative Commons Public License. The License Elements of this
++     Public License are Attribution, NonCommercial, and ShareAlike.
++
++  h. Licensed Material means the artistic or literary work, database,
++     or other material to which the Licensor applied this Public
++     License.
++
++  i. Licensed Rights means the rights granted to You subject to the
++     terms and conditions of this Public License, which are limited to
++     all Copyright and Similar Rights that apply to Your use of the
++     Licensed Material and that the Licensor has authority to license.
++
++  j. Licensor means the individual(s) or entity(ies) granting rights
++     under this Public License.
++
++  k. NonCommercial means not primarily intended for or directed towards
++     commercial advantage or monetary compensation. For purposes of
++     this Public License, the exchange of the Licensed Material for
++     other material subject to Copyright and Similar Rights by digital
++     file-sharing or similar means is NonCommercial provided there is
++     no payment of monetary compensation in connection with the
++     exchange.
++
++  l. Share means to provide material to the public by any means or
++     process that requires permission under the Licensed Rights, such
++     as reproduction, public display, public performance, distribution,
++     dissemination, communication, or importation, and to make material
++     available to the public including in ways that members of the
++     public may access the material from a place and at a time
++     individually chosen by them.
++
++  m. Sui Generis Database Rights means rights other than copyright
++     resulting from Directive 96/9/EC of the European Parliament and of
++     the Council of 11 March 1996 on the legal protection of databases,
++     as amended and/or succeeded, as well as other essentially
++     equivalent rights anywhere in the world.
++
++  n. You means the individual or entity exercising the Licensed Rights
++     under this Public License. Your has a corresponding meaning.
++
++
++Section 2 -- Scope.
++
++  a. License grant.
++
++       1. Subject to the terms and conditions of this Public License,
++          the Licensor hereby grants You a worldwide, royalty-free,
++          non-sublicensable, non-exclusive, irrevocable license to
++          exercise the Licensed Rights in the Licensed Material to:
++
++            a. reproduce and Share the Licensed Material, in whole or
++               in part, for NonCommercial purposes only; and
++
++            b. produce, reproduce, and Share Adapted Material for
++               NonCommercial purposes only.
++
++       2. Exceptions and Limitations. For the avoidance of doubt, where
++          Exceptions and Limitations apply to Your use, this Public
++          License does not apply, and You do not need to comply with
++          its terms and conditions.
++
++       3. Term. The term of this Public License is specified in Section
++          6(a).
++
++       4. Media and formats; technical modifications allowed. The
++          Licensor authorizes You to exercise the Licensed Rights in
++          all media and formats whether now known or hereafter created,
++          and to make technical modifications necessary to do so. The
++          Licensor waives and/or agrees not to assert any right or
++          authority to forbid You from making technical modifications
++          necessary to exercise the Licensed Rights, including
++          technical modifications necessary to circumvent Effective
++          Technological Measures. For purposes of this Public License,
++          simply making modifications authorized by this Section 2(a)
++          (4) never produces Adapted Material.
++
++       5. Downstream recipients.
++
++            a. Offer from the Licensor -- Licensed Material. Every
++               recipient of the Licensed Material automatically
++               receives an offer from the Licensor to exercise the
++               Licensed Rights under the terms and conditions of this
++               Public License.
++
++            b. Additional offer from the Licensor -- Adapted Material.
++               Every recipient of Adapted Material from You
++               automatically receives an offer from the Licensor to
++               exercise the Licensed Rights in the Adapted Material
++               under the conditions of the Adapter's License You apply.
++
++            c. No downstream restrictions. You may not offer or impose
++               any additional or different terms or conditions on, or
++               apply any Effective Technological Measures to, the
++               Licensed Material if doing so restricts exercise of the
++               Licensed Rights by any recipient of the Licensed
++               Material.
++
++       6. No endorsement. Nothing in this Public License constitutes or
++          may be construed as permission to assert or imply that You
++          are, or that Your use of the Licensed Material is, connected
++          with, or sponsored, endorsed, or granted official status by,
++          the Licensor or others designated to receive attribution as
++          provided in Section 3(a)(1)(A)(i).
++
++  b. Other rights.
++
++       1. Moral rights, such as the right of integrity, are not
++          licensed under this Public License, nor are publicity,
++          privacy, and/or other similar personality rights; however, to
++          the extent possible, the Licensor waives and/or agrees not to
++          assert any such rights held by the Licensor to the limited
++          extent necessary to allow You to exercise the Licensed
++          Rights, but not otherwise.
++
++       2. Patent and trademark rights are not licensed under this
++          Public License.
++
++       3. To the extent possible, the Licensor waives any right to
++          collect royalties from You for the exercise of the Licensed
++          Rights, whether directly or through a collecting society
++          under any voluntary or waivable statutory or compulsory
++          licensing scheme. In all other cases the Licensor expressly
++          reserves any right to collect such royalties, including when
++          the Licensed Material is used other than for NonCommercial
++          purposes.
++
++
++Section 3 -- License Conditions.
++
++Your exercise of the Licensed Rights is expressly made subject to the
++following conditions.
++
++  a. Attribution.
++
++       1. If You Share the Licensed Material (including in modified
++          form), You must:
++
++            a. retain the following if it is supplied by the Licensor
++               with the Licensed Material:
++
++                 i. identification of the creator(s) of the Licensed
++                    Material and any others designated to receive
++                    attribution, in any reasonable manner requested by
++                    the Licensor (including by pseudonym if
++                    designated);
++
++                ii. a copyright notice;
++
++               iii. a notice that refers to this Public License;
++
++                iv. a notice that refers to the disclaimer of
++                    warranties;
++
++                 v. a URI or hyperlink to the Licensed Material to the
++                    extent reasonably practicable;
++
++            b. indicate if You modified the Licensed Material and
++               retain an indication of any previous modifications; and
++
++            c. indicate the Licensed Material is licensed under this
++               Public License, and include the text of, or the URI or
++               hyperlink to, this Public License.
++
++       2. You may satisfy the conditions in Section 3(a)(1) in any
++          reasonable manner based on the medium, means, and context in
++          which You Share the Licensed Material. For example, it may be
++          reasonable to satisfy the conditions by providing a URI or
++          hyperlink to a resource that includes the required
++          information.
++       3. If requested by the Licensor, You must remove any of the
++          information required by Section 3(a)(1)(A) to the extent
++          reasonably practicable.
++
++  b. ShareAlike.
++
++     In addition to the conditions in Section 3(a), if You Share
++     Adapted Material You produce, the following conditions also apply.
++
++       1. The Adapter's License You apply must be a Creative Commons
++          license with the same License Elements, this version or
++          later, or a BY-NC-SA Compatible License.
++
++       2. You must include the text of, or the URI or hyperlink to, the
++          Adapter's License You apply. You may satisfy this condition
++          in any reasonable manner based on the medium, means, and
++          context in which You Share Adapted Material.
++
++       3. You may not offer or impose any additional or different terms
++          or conditions on, or apply any Effective Technological
++          Measures to, Adapted Material that restrict exercise of the
++          rights granted under the Adapter's License You apply.
++
++
++Section 4 -- Sui Generis Database Rights.
++
++Where the Licensed Rights include Sui Generis Database Rights that
++apply to Your use of the Licensed Material:
++
++  a. for the avoidance of doubt, Section 2(a)(1) grants You the right
++     to extract, reuse, reproduce, and Share all or a substantial
++     portion of the contents of the database for NonCommercial purposes
++     only;
++
++  b. if You include all or a substantial portion of the database
++     contents in a database in which You have Sui Generis Database
++     Rights, then the database in which You have Sui Generis Database
++     Rights (but not its individual contents) is Adapted Material,
++     including for purposes of Section 3(b); and
++
++  c. You must comply with the conditions in Section 3(a) if You Share
++     all or a substantial portion of the contents of the database.
++
++For the avoidance of doubt, this Section 4 supplements and does not
++replace Your obligations under this Public License where the Licensed
++Rights include other Copyright and Similar Rights.
++
++
++Section 5 -- Disclaimer of Warranties and Limitation of Liability.
++
++  a. UNLESS OTHERWISE SEPARATELY UNDERTAKEN BY THE LICENSOR, TO THE
++     EXTENT POSSIBLE, THE LICENSOR OFFERS THE LICENSED MATERIAL AS-IS
++     AND AS-AVAILABLE, AND MAKES NO REPRESENTATIONS OR WARRANTIES OF
++     ANY KIND CONCERNING THE LICENSED MATERIAL, WHETHER EXPRESS,
++     IMPLIED, STATUTORY, OR OTHER. THIS INCLUDES, WITHOUT LIMITATION,
++     WARRANTIES OF TITLE, MERCHANTABILITY, FITNESS FOR A PARTICULAR
++     PURPOSE, NON-INFRINGEMENT, ABSENCE OF LATENT OR OTHER DEFECTS,
++     ACCURACY, OR THE PRESENCE OR ABSENCE OF ERRORS, WHETHER OR NOT
++     KNOWN OR DISCOVERABLE. WHERE DISCLAIMERS OF WARRANTIES ARE NOT
++     ALLOWED IN FULL OR IN PART, THIS DISCLAIMER MAY NOT APPLY TO YOU.
++
++  b. TO THE EXTENT POSSIBLE, IN NO EVENT WILL THE LICENSOR BE LIABLE
++     TO YOU ON ANY LEGAL THEORY (INCLUDING, WITHOUT LIMITATION,
++     NEGLIGENCE) OR OTHERWISE FOR ANY DIRECT, SPECIAL, INDIRECT,
++     INCIDENTAL, CONSEQUENTIAL, PUNITIVE, EXEMPLARY, OR OTHER LOSSES,
++     COSTS, EXPENSES, OR DAMAGES ARISING OUT OF THIS PUBLIC LICENSE OR
++     USE OF THE LICENSED MATERIAL, EVEN IF THE LICENSOR HAS BEEN
++     ADVISED OF THE POSSIBILITY OF SUCH LOSSES, COSTS, EXPENSES, OR
++     DAMAGES. WHERE A LIMITATION OF LIABILITY IS NOT ALLOWED IN FULL OR
++     IN PART, THIS LIMITATION MAY NOT APPLY TO YOU.
++
++  c. The disclaimer of warranties and limitation of liability provided
++     above shall be interpreted in a manner that, to the extent
++     possible, most closely approximates an absolute disclaimer and
++     waiver of all liability.
++
++
++Section 6 -- Term and Termination.
++
++  a. This Public License applies for the term of the Copyright and
++     Similar Rights licensed here. However, if You fail to comply with
++     this Public License, then Your rights under this Public License
++     terminate automatically.
++
++  b. Where Your right to use the Licensed Material has terminated under
++     Section 6(a), it reinstates:
++
++       1. automatically as of the date the violation is cured, provided
++          it is cured within 30 days of Your discovery of the
++          violation; or
++
++       2. upon express reinstatement by the Licensor.
++
++     For the avoidance of doubt, this Section 6(b) does not affect any
++     right the Licensor may have to seek remedies for Your violations
++     of this Public License.
++
++  c. For the avoidance of doubt, the Licensor may also offer the
++     Licensed Material under separate terms or conditions or stop
++     distributing the Licensed Material at any time; however, doing so
++     will not terminate this Public License.
++
++  d. Sections 1, 5, 6, 7, and 8 survive termination of this Public
++     License.
++
++
++Section 7 -- Other Terms and Conditions.
++
++  a. The Licensor shall not be bound by any additional or different
++     terms or conditions communicated by You unless expressly agreed.
++
++  b. Any arrangements, understandings, or agreements regarding the
++     Licensed Material not stated herein are separate from and
++     independent of the terms and conditions of this Public License.
++
++
++Section 8 -- Interpretation.
++
++  a. For the avoidance of doubt, this Public License does not, and
++     shall not be interpreted to, reduce, limit, restrict, or impose
++     conditions on any use of the Licensed Material that could lawfully
++     be made without permission under this Public License.
++
++  b. To the extent possible, if any provision of this Public License is
++     deemed unenforceable, it shall be automatically reformed to the
++     minimum extent necessary to make it enforceable. If the provision
++     cannot be reformed, it shall be severed from this Public License
++     without affecting the enforceability of the remaining terms and
++     conditions.
++
++  c. No term or condition of this Public License will be waived and no
++     failure to comply consented to unless expressly agreed to by the
++     Licensor.
++
++  d. Nothing in this Public License constitutes or may be interpreted
++     as a limitation upon, or waiver of, any privileges and immunities
++     that apply to the Licensor or You, including from the legal
++     processes of any jurisdiction or authority.
++
++=======================================================================
++
++Creative Commons is not a party to its public
++licenses. Notwithstanding, Creative Commons may elect to apply one of
++its public licenses to material it publishes and in those instances
++will be considered the “Licensor.” The text of the Creative Commons
++public licenses is dedicated to the public domain under the CC0 Public
++Domain Dedication. Except for the limited purpose of indicating that
++material is shared under a Creative Commons public license or as
++otherwise permitted by the Creative Commons policies published at
++creativecommons.org/policies, Creative Commons does not authorize the
++use of the trademark "Creative Commons" or any other trademark or logo
++of Creative Commons without its prior written consent including,
++without limitation, in connection with any unauthorized modifications
++to any of its public licenses or any other arrangements,
++understandings, or agreements concerning use of licensed material. For
++the avoidance of doubt, this paragraph does not form part of the
++public licenses.
++
++Creative Commons may be contacted at creativecommons.org.
++
+diff --git a/rlbot-run/ripple/NOTICE b/rlbot-run/ripple/NOTICE
+new file mode 100644
+index 0000000..fb30b45
+--- /dev/null
++++ b/rlbot-run/ripple/NOTICE
+@@ -0,0 +1,17 @@
++Copyright (c) 2026 Rolv. Ripple for RLBot.
++
++Ripple-owned source code, model weights (including ONNX conversions),
++documentation, artwork and loadouts are licensed under Creative Commons
++Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0).
++See LICENSE for the complete terms. Attribute Ripple to Rolv and identify
++modifications when sharing adapted material.
++
++This grant covers only rights held by Ripple's contributors. Third-party
++dependencies and resources retain their respective rights and licenses.
++The Rocket League arena collision meshes in src/collision_meshes are
++excluded from this grant; no ownership of those resources is claimed.
++
++Models, artwork and loadouts originate from the supplied Ripple-RLGymPack.
++Training-interface behavior follows Ripple's configuration/agent2.py,
++observation_builder2.py and action_parser2.py. Elementv5 and NectoFamily
++were consulted as RLBot packaging examples.
+diff --git a/src/ExampleMain.cpp b/src/ExampleMain.cpp
+index 220de72..5666267 100644
+--- a/src/ExampleMain.cpp
++++ b/src/ExampleMain.cpp
+@@ -1234,6 +1234,31 @@ static void ConfigurePulsar3(LearnerConfig& cfg) {
+ 		else
+ 			RG_LOG("WARNING: Pulsar2 v1.0.28 checkpoint not found at " << pulsar2Folder << ", Pulsar3 trains without it");
+ 	}
++	// Ripple v1.1 (user-directed 2026-11-30, docs/RIPPLE_OPPONENT.md; Rolv, CC BY-NC-SA 4.0): serves and joins the gauntlet. With it the 0.20 serve share is split
++	// among the serving bots (see the share lines below). It runs at its own tickSkip 4 with its built-in delay (not decimated).
++	// Revert: delete this block, rebuild, restart.
++	{
++		const char* rippleModel = "../rlbot-run/ripple/ripple-v1.1.pt";
++		if (std::filesystem::exists(rippleModel))
++			cfg.externalOpponent.bots.push_back({ ExternalBotKind::RIPPLE, rippleModel, true });
++		else
++			RG_LOG("WARNING: Ripple model not found at " << rippleModel << ", Pulsar3 trains without it");
++	}
++	// Fury 200B (user-directed 2026-12-01, docs/NEW_OPPONENTS.md; HappyBavarian07, MIT): an 8-tick bot, wrapped like Nexto (latency 4 here; its trained latency is 7).
++	// Serves and joins the gauntlet. Revert: delete this block, rebuild, restart.
++	{
++		const char* furyFolder = "../rlbot-run/fury";
++		if (std::filesystem::exists(std::filesystem::path(furyFolder) / "POLICY.lt"))
++			cfg.externalOpponent.bots.push_back({ ExternalBotKind::FURY, furyFolder, true });
++		else
++			RG_LOG("WARNING: Fury model not found at " << furyFolder << ", Pulsar3 trains without it");
++	}
++	// Outside bots 0.20 -> 0.24, taken from old versions (user, 2026-12-01): six serving bots (GalactusV2, ChronosV2, Nexto, Pulsar2, Ripple, Fury; Nexto kept, SeerV6
++	// left out) at 4% each. trainAgainstOldChance 0.30 -> 0.20 / 0.76, so old versions go from 24% to 20% of iterations and self-play stays at 56%.
++	// Revert: delete these two lines (serveFrac back to 0.20, old chance to 0.30).
++	if (const char* sm = std::getenv("GGL_SMOKE"); !(sm && sm[0] && std::string(sm) != "0"))
++		cfg.externalOpponent.serveFrac = 0.24f;
++	cfg.trainAgainstOldChance = 0.20f / 0.76f;
+ 	// Batch halved (user-directed 2026-11-23, at ~315M steps): 400k -> 200k steps per iteration (8 minibatches of 25k per epoch). Updates per step double, and each arena's
+ 	// slice is ~195 steps (~6.5 s) so more trajectories end in a critic bootstrap. Iteration-denominated cadences are scaled to keep their STEP spacing: the gauntlet runs
+ 	// every 100 iterations (still every 20M steps). Not applied under GGL_SMOKE, which sets its own tiny batch.
+@@ -2618,7 +2643,7 @@ int main(int argc, char* argv[]) {
+ 		bool first = true;
+ 		for (auto& b : cfg.externalOpponent.bots) {
+ 			std::string n = std::filesystem::path(b.path).parent_path().filename().string();
+-			if (b.kind == ExternalBotKind::NEXTO) n = "nexto"; else if (b.kind == ExternalBotKind::GALACTUS_V2) n = "galactus"; else if (b.kind == ExternalBotKind::CHRONOS_V2) n = "chronos"; else if (b.kind == ExternalBotKind::DICE) n = "dice"; else if (b.kind == ExternalBotKind::PULSAR2) n = "pulsar2";
++			if (b.kind == ExternalBotKind::NEXTO) n = "nexto"; else if (b.kind == ExternalBotKind::GALACTUS_V2) n = "galactus"; else if (b.kind == ExternalBotKind::CHRONOS_V2) n = "chronos"; else if (b.kind == ExternalBotKind::DICE) n = "dice"; else if (b.kind == ExternalBotKind::PULSAR2) n = "pulsar2"; else if (b.kind == ExternalBotKind::RIPPLE) n = "ripple"; else if (b.kind == ExternalBotKind::FURY) n = "fury";
+ 			std::cout << (first ? "" : ",") << "{\"name\":\"" << n << "\",\"serve\":" << (b.trainServe ? 1 : 0) << "}"; first = false;
+ 		}
+ 		std::cout << "]}" << std::endl;
+diff --git a/tests/test_ripple.cpp b/tests/test_ripple.cpp
+new file mode 100644
+index 0000000..887c901
+--- /dev/null
++++ b/tests/test_ripple.cpp
+@@ -0,0 +1,188 @@
++#include "TestFramework.h"
++
++#include "../GigaLearnCPP/src/private/GigaLearnCPP/RippleOpponent.h"
++#include "../GigaLearnCPP/src/private/GigaLearnCPP/DecimatedOpponent.h"
++#include "../GigaLearnCPP/src/private/GigaLearnCPP/GGLBotOpponent.h"
++#include "../GigaLearnCPP/src/private/GigaLearnCPP/MatchLoop.h"
++#include "../GigaLearnCPP/src/private/GigaLearnCPP/NextoOpponent.h"
++
++#include <RLGymCPP/ActionParsers/DefaultAction.h>
++#include <RLGymCPP/ObsBuilders/AdvancedObsPadded.h>
++#include <RLGymCPP/Rewards/CommonRewards.h>
++#include <RLGymCPP/StateSetters/KickoffState.h>
++#include <RLGymCPP/TerminalConditions/GoalScoreCondition.h>
++#include <RLGymCPP/TerminalConditions/NoTouchCondition.h>
++
++#include <nlohmann/json.hpp>
++
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++
++using namespace GGL;
++using namespace RLGC;
++
++// Parity of the Ripple port with the original Python code. GGL_RIPPLE_PARITY = a file from tools/ripple_parity.py
++// (skipped without it). Every observation tensor and applied action is compared; "others" rows are compared as a set,
++// ball predictions (a different RocketSim version simulates them) are reported separately.
++TEST(Ripple_port_matches_the_original_observations) {
++	const char* file = std::getenv("GGL_RIPPLE_PARITY");
++	if (!file || !file[0]) return;
++	for (const char* path : { "collision_meshes", "../collision_meshes", "build/collision_meshes" })
++		if (std::filesystem::exists(std::filesystem::path(path) / "soccar")) { RocketSim::Init(path); break; }
++	nlohmann::json j;
++	{ std::ifstream in(file); CHECK(in.good()); in >> j; }
++
++	RippleOpponent bot("", torch::Device(torch::kCPU));
++	CHECK_EQ(bot.Table().size(), j["table"].size());
++	float tableDiff = 0;
++	for (size_t i = 0; i < bot.Table().size(); i++)
++		for (int d = 0; d < 8; d++)
++			tableDiff = std::max(tableDiff, std::abs(bot.Table()[i][d] - j["table"][i][d].get<float>()));
++	CHECK(tableDiff < 1e-4f);
++
++	float dMain = 0, dOthers = 0, dActions = 0, dBoosts = 0, dApplied = 0, dBallNow = 0;
++	std::vector<float> dBallLater;
++	int steps = 0, arena = 0;
++	int mainBad[32] = {};
++	for (auto& ep : j["episodes"]) {
++		const int team = ep["controlled"];
++		uint64_t tick = 1000;
++		bool first = true;
++		for (auto& s : ep["steps"]) {
++			GameState gs;
++			gs.lastTickCount = tick += 4;
++			for (auto& p : s["players"]) {
++				Player pl;
++				auto vec = [&](const char* k) { return Vec(p[k][0].get<float>(), p[k][1].get<float>(), p[k][2].get<float>()); };
++				pl.pos = vec("pos"); pl.vel = vec("vel"); pl.angVel = vec("ang");
++				pl.rotMat = Angle(p["pyr"][1].get<float>(), p["pyr"][0].get<float>(), p["pyr"][2].get<float>()).ToRotMat();
++				pl.team = p["team"].get<int>() == 1 ? Team::ORANGE : Team::BLUE;
++				pl.isOnGround = p["ground"]; pl.hasJumped = p["has_jumped"]; pl.hasDoubleJumped = p["has_dj"]; pl.hasFlipped = p["has_flipped"];
++				pl.airTimeSinceJump = p["air_since"]; pl.isDemoed = p["demoed"]; pl.boost = p["boost"];
++				gs.players.push_back(pl);
++			}
++			auto bv = [&](int k) { return Vec(s["ball"][k][0].get<float>(), s["ball"][k][1].get<float>(), s["ball"][k][2].get<float>()); };
++			gs.ball.pos = bv(0); gs.ball.vel = bv(1); gs.ball.angVel = bv(2);
++			for (int b = 0; b < 34; b++) gs.boostPads[b] = s["pads"][b];
++
++			std::vector<int> controlled;
++			for (int i = 0; i < team; i++) controlled.push_back(i);
++			std::vector<RippleOpponent::Obs> obs(team);
++			bot.Observe(arena, gs, controlled, first, obs.data());
++			first = false;
++			steps++;
++			for (int v = 0; v < team; v++) {
++				for (int d = 0; d < 32; d++) {
++					const float diff = std::abs(obs[v].main[d] - s["main"][v][d].get<float>());
++					if (diff > 1e-3f) mainBad[d]++;
++					dMain = std::max(dMain, diff);
++				}
++				for (int r = 0; r < 5; r++) { // each of our rows must exist in the original, and the other way round
++					float best = 1e9f, back = 1e9f;
++					for (int q = 0; q < 5; q++) {
++						float a = 0, c = 0;
++						for (int d = 0; d < 21; d++) {
++							a = std::max(a, std::abs(obs[v].others[r][d] - s["others"][v][q][d].get<float>()));
++							c = std::max(c, std::abs(obs[v].others[q][d] - s["others"][v][r][d].get<float>()));
++						}
++						best = std::min(best, a); back = std::min(back, c);
++					}
++					dOthers = std::max({ dOthers, best, back });
++				}
++				for (int k = 0; k < 6; k++)
++					for (int d = 0; d < 9; d++) {
++						const float diff = std::abs(obs[v].ball[k][d] - s["balls"][v][k][d].get<float>());
++						if (k == 0) dBallNow = std::max(dBallNow, diff);
++						else if (d < 3) dBallLater.push_back(diff * 2300);
++					}
++				for (int q = 0; q < 6; q++)
++					for (int d = 0; d < 8; d++) dActions = std::max(dActions, std::abs(obs[v].actions[q][d] - s["actions"][v][q][d].get<float>()));
++				for (int p = 0; p < 34; p++)
++					for (int d = 0; d < 5; d++) dBoosts = std::max(dBoosts, std::abs(obs[v].boosts[p][d] - s["boosts"][v][p][d].get<float>()));
++			}
++			for (int v = 0; v < team; v++) {
++				const auto row = bot.Choose(arena, v, s["choice"][v]);
++				for (int d = 0; d < 8; d++) dApplied = std::max(dApplied, std::abs(row[d] - s["applied"][v][d].get<float>()));
++			}
++		}
++		arena++;
++	}
++	for (int d = 0; d < 32; d++)
++		if (mainBad[d]) std::printf("RIPPLE main feature %d differs in %d cases\n", d, mainBad[d]);
++	std::sort(dBallLater.begin(), dBallLater.end());
++	auto q = [&](double f) { return dBallLater.empty() ? 0.f : dBallLater[(size_t)(f * (dBallLater.size() - 1))]; };
++	std::printf("RIPPLE parity over %d steps: max |diff| table %.2g, main %.2g, others %.2g, actions %.2g, boosts %.2g, applied %.2g, ball now %.2g\n",
++		steps, tableDiff, dMain, dOthers, dActions, dBoosts, dApplied, dBallNow);
++	std::printf("RIPPLE predicted ball position error (uu, other RocketSim version): median %.2f, p90 %.2f, p99 %.2f, max %.1f\n", q(.5), q(.9), q(.99), q(1));
++	CHECK(dMain < 1e-3f);
++	CHECK(dOthers < 1e-3f);
++	CHECK(dActions < 1e-4f);
++	CHECK(dBoosts < 1e-3f);
++	CHECK(dApplied < 1e-4f);
++	CHECK(dBallNow < 1e-4f);
++	CHECK(q(.5) < 5.f);
++}
++
++// Plays the port against other bots (CPU, read only). GGL_RIPPLE_MODEL = ripple-v1.1.pt; GGL_RIPPLE_PULSAR3 = a Pulsar3
++// checkpoint folder; GGL_RIPPLE_NEXTO = nexto-model.pt (both optional); GGL_RIPPLE_GAMES (default 96); GGL_RIPPLE_MODES ("1").
++TEST(Ripple_plays_matches) {
++	const char* model = std::getenv("GGL_RIPPLE_MODEL");
++	if (!model || !model[0]) return;
++	for (const char* path : { "collision_meshes", "../collision_meshes", "build/collision_meshes" })
++		if (std::filesystem::exists(std::filesystem::path(path) / "soccar")) { RocketSim::Init(path); break; }
++	const int games = std::getenv("GGL_RIPPLE_GAMES") ? std::atoi(std::getenv("GGL_RIPPLE_GAMES")) : 96;
++	const std::string modes = std::getenv("GGL_RIPPLE_MODES") ? std::getenv("GGL_RIPPLE_MODES") : "1";
++	const torch::Device cpu(torch::kCPU);
++	RippleOpponent ripple(model, cpu);
++
++	std::vector<std::shared_ptr<ExternalOpponent>> others;
++	others.push_back(std::make_shared<RippleOpponent>(model, cpu));
++	others.back()->name = "Ripple(copy)";
++	if (const char* p = std::getenv("GGL_RIPPLE_PULSAR3"); p && p[0]) {
++		others.push_back(std::make_shared<GGLBotOpponent>(GGLBotKind::PULSAR2, p, cpu));
++		others.back()->name = "Pulsar3";
++	}
++	if (const char* p = std::getenv("GGL_RIPPLE_NEXTO"); p && p[0])
++		others.push_back(std::make_shared<DecimatedOpponent>(std::make_shared<NextoOpponent>(p, cpu), 4, 0, 8, 4));
++
++	for (char mc : modes) {
++		static int s_team;
++		s_team = mc - '0';
++		EnvSetConfig cfg = {};
++		cfg.numArenas = games;
++		cfg.tickSkip = 4;
++		cfg.actionDelay = 0;
++		cfg.saveRewards = false;
++		cfg.envCreateFn = [](int) {
++			EnvCreateResult r = {};
++			r.arena = Arena::Create(GameMode::SOCCAR);
++			for (int i = 0; i < s_team; i++) { r.arena->AddCar(Team::BLUE); r.arena->AddCar(Team::ORANGE); }
++			r.actionParser = new DefaultAction();
++			r.obsBuilder = new AdvancedObsPadded(3, true, 8);
++			r.stateSetter = new KickoffState();
++			r.terminalConditions = { new NoTouchCondition(30), new GoalScoreCondition() };
++			r.rewards = { { new TimeCostReward(), 1.f } };
++			return r;
++		};
++		EnvSet env(cfg);
++		for (auto& other : others) {
++			ripple.temperature = other->temperature = 0.f;
++			torch::manual_seed(5);
++			ScopedRandSeed seed(123);
++			MatchConfig match;
++			match.playersPerTeam = s_team;
++			match.maxSeconds = 120;
++			match.alternateSides = true;
++			const MatchResult r = PlayMatch(env, ripple, *other, games, match);
++			const double steps = std::max(1.0, r.stepsTotal);
++			std::printf("MATCH %dv%d Ripple vs %-12s games %d: Ripple wins %d, draws %d, losses %d | mean game %.1fs | speed %.0f vs %.0f | boost %.1f vs %.1f | touches %.0f vs %.0f | first touch %d vs %d (both %d)\n",
++				s_team, s_team, other->name.c_str(), r.games, r.winsA, r.draws, r.winsB, r.seconds / r.games, r.speedA / steps, r.speedB / steps,
++				r.boostA / steps, r.boostB / steps, r.touchStepsA, r.touchStepsB, r.firstTouchA, r.firstTouchB, r.firstTouchBoth);
++			std::fflush(stdout);
++			CHECK(r.touchStepsA > 0);
++		}
++	}
++}
+diff --git a/tools/convert_ripple.py b/tools/convert_ripple.py
+new file mode 100644
+index 0000000..62db0f1
+--- /dev/null
++++ b/tools/convert_ripple.py
+@@ -0,0 +1,163 @@
++#!/usr/bin/env python3
++"""Rebuilds Ripple v1.1's policy from its shipped ONNX file as a TorchScript module for the C++ opponent, and checks it against
++onnxruntime. Ripple (c) Rolv, CC BY-NC-SA 4.0 (https://github.com/Rolv-Arild/Ripple-RLBot): keep the attribution with the output.
++    convert_ripple.py <ripple-v1.1.onnx> <out.pt>
++"""
++import sys
++import numpy as np
++import onnx
++import onnxruntime as ort
++import torch
++from onnx import numpy_helper
++from torch import nn
++
++src, out = sys.argv[1], sys.argv[2]
++model = onnx.load(src)
++init = {t.name: torch.from_numpy(np.array(numpy_helper.to_array(t))) for t in model.graph.initializer}
++nodes = list(model.graph.node)
++consumers = {}
++for n in nodes:
++    for i in n.input:
++        consumers.setdefault(i, []).append(n)
++
++
++def bias_after(node):
++    add = [c for c in consumers[node.output[0]] if c.op_type == 'Add']
++    assert len(add) == 1, node
++    names = [i for i in add[0].input if i in init]
++    assert len(names) == 1, add[0]
++    return names[0]
++
++
++linear = {}  # bias name -> weight in torch (out, in) layout
++for n in nodes:
++    if n.op_type == 'Gemm':
++        attrs = {a.name: onnx.helper.get_attribute_value(a) for a in n.attribute}
++        assert attrs.get('transB') == 1 and attrs.get('alpha', 1.0) == 1.0 and attrs.get('beta', 1.0) == 1.0, attrs
++        linear[n.input[2]] = init[n.input[1]]
++    elif n.op_type == 'MatMul' and n.input[1] in init and n.input[1] != 'permute':
++        linear[bias_after(n)] = init[n.input[1]].T
++
++
++def make_linear(bias):
++    w, b = linear[bias], init[bias]
++    layer = nn.Linear(w.shape[1], w.shape[0])
++    layer.weight.data.copy_(w)
++    layer.bias.data.copy_(b)
++    return layer
++
++
++def make_mlp(prefix):
++    layers = []
++    for k, idx in enumerate((0, 2, 4, 6)):
++        if k:
++            layers.append(nn.GELU())
++        layers.append(make_linear(f'{prefix}.{idx}.bias'))
++    return nn.Sequential(*layers)
++
++
++def make_norm(prefix):
++    w, b = init[prefix + '.weight'], init[prefix + '.bias']
++    layer = nn.LayerNorm(w.shape[0])
++    layer.weight.data.copy_(w)
++    layer.bias.data.copy_(b)
++    return layer
++
++
++class CrossAttention(nn.Module):
++    def __init__(self, i, query_bias, kv_bias):
++        super().__init__()
++        p = f'layers.{i}.'
++        w = init[p + 'attn.in_proj_weight']
++        dim = w.shape[1]
++        self.heads = 4
++        self.norm_q = make_norm(p + 'norm_q')
++        self.norm_kv = make_norm(p + 'norm_kv')
++        self.norm_qkv = make_norm(p + 'norm_qkv')
++        self.query = nn.Linear(dim, dim)
++        self.query.weight.data.copy_(w[:dim])
++        self.query.bias.data.copy_(init[query_bias])
++        self.key_value = nn.Linear(dim, 2 * dim)
++        self.key_value.weight.data.copy_(w[dim:])
++        self.key_value.bias.data.copy_(init[kv_bias])
++        self.out_proj = make_linear(p + 'attn.out_proj.bias')
++        self.mlp = nn.Sequential(make_linear(p + 'mlp.0.bias'), nn.GELU(), make_linear(p + 'mlp.2.bias'))
++
++    def forward(self, q, kv, mask):
++        batch, dim = q.shape[0], q.shape[2]
++        head = dim // self.heads
++        qn, kvn = self.norm_q(q), self.norm_kv(kv)
++        query = self.query(qn).reshape(batch, 1, self.heads, head).transpose(1, 2)
++        key, value = self.key_value(kvn).split(dim, dim=-1)
++        key = key.reshape(batch, -1, self.heads, head).transpose(1, 2)
++        value = value.reshape(batch, -1, self.heads, head).transpose(1, 2)
++        scores = torch.matmul(query / float(head) ** 0.5, key.transpose(-2, -1))
++        scores = scores.masked_fill(mask.unsqueeze(1).unsqueeze(1), float('-inf'))
++        attended = torch.matmul(scores.softmax(-1), value).transpose(1, 2).reshape(batch, 1, dim)
++        result = q + self.out_proj(attended)
++        return result + self.mlp(self.norm_qkv(result))
++
++
++# the per-layer query / key-value biases are slices the exporter renamed: take them from the nodes that add them
++attn_bias = []
++for i in range(4):
++    found = []
++    for n in nodes:
++        if n.op_type == 'MatMul' and n.input[1] not in init:
++            produced = next((m for m in nodes if n.input[1] in m.output), None)
++            if produced is not None and produced.op_type == 'Transpose':
++                sl = next((m for m in nodes if produced.input[0] in m.output), None)
++                if sl is not None and sl.op_type == 'Slice' and sl.input[0] == f'layers.{i}.attn.in_proj_weight':
++                    found.append(bias_after(n))
++    assert len(found) == 2, (i, found)
++    found.sort(key=lambda name: init[name].shape[0])
++    attn_bias.append(found)
++
++
++class Ripple(nn.Module):
++    def __init__(self):
++        super().__init__()
++        self.main_player_processor = make_mlp('main_player_processor')
++        self.other_players_processor = make_mlp('other_players_processor')
++        self.ball_processor = make_mlp('ball_processor')
++        self.action_queue_processor = make_mlp('action_queue_processor')
++        self.boost_processor = make_mlp('boost_processor')
++        self.layers = nn.ModuleList(CrossAttention(i, *attn_bias[i]) for i in range(4))
++        self.state_norm = make_norm('state_norm')
++        self.register_buffer('action_embeddings', init['permute'].T.clone())
++        self.register_buffer('invert_map', init['val_545' if 'val_545' in init else ''].reshape(-1).clone())
++
++    def forward(self, main, others, ball, actions, boosts):
++        mask = torch.cat((others[:, :, 15] == 0, torch.zeros((main.shape[0], 3), dtype=torch.bool, device=main.device)), dim=1)
++        query = self.main_player_processor(main[:, :30]).unsqueeze(1)
++        kv = torch.cat((self.other_players_processor(others), self.ball_processor(ball.reshape(-1, 1, 54)),
++                        self.action_queue_processor(actions.reshape(-1, 1, 48)),
++                        self.boost_processor(boosts).amax(dim=1, keepdim=True)), dim=1)
++        for layer in self.layers:
++            query = layer(query, kv, mask)
++        logits = self.state_norm(query.squeeze(1)) @ self.action_embeddings.T
++        return torch.where(main[:, 30:31] > 0.5, logits.index_select(1, self.invert_map), logits)
++
++
++net = Ripple().eval()
++scripted = torch.jit.freeze(torch.jit.script(net))
++options = ort.SessionOptions()
++options.intra_op_num_threads = options.inter_op_num_threads = 1
++session = ort.InferenceSession(src, options, providers=['CPUExecutionProvider'])
++rng = np.random.default_rng(7)
++worst, rows, argmax_same = 0.0, 0, 0
++for batch in (1, 2, 3, 6, 8):
++    for _ in range(80):
++        obs = [rng.normal(size=s).astype(np.float32) for s in ((batch, 32), (batch, 5, 21), (batch, 6, 9), (batch, 6, 8), (batch, 34, 5))]
++        obs[1][:, :, 15] = rng.choice([-1, 0, 1], size=(batch, 5))
++        obs[0][:, 30] = rng.integers(0, 2, size=batch)
++        want = session.run(None, dict(zip(('main', 'others', 'ball', 'actions', 'boosts'), obs)))[0]
++        with torch.inference_mode():
++            got = scripted(*[torch.from_numpy(x) for x in obs]).numpy()
++        worst = max(worst, float(np.abs(got - want).max()))
++        rows += batch
++        argmax_same += int((got.argmax(-1) == want.argmax(-1)).sum())
++print(f'checked {rows} rows: max logit difference {worst:.2e}, same top action {argmax_same}/{rows}, actions {got.shape[1]}')
++assert worst < 5e-4 and argmax_same == rows, 'conversion does not match the original'
++scripted.save(out)
++print('saved', out)
+diff --git a/tools/ripple_parity.py b/tools/ripple_parity.py
+new file mode 100644
+index 0000000..4dbf612
+--- /dev/null
++++ b/tools/ripple_parity.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python3
++"""Writes random game sequences with the ORIGINAL Ripple code's observations and applied actions, for tests/test_ripple.cpp.
++    ripple_parity.py <Ripple-RLBot checkout> <out.json>      (needs rlgym-compat and RocketSim)"""
++import json
++import sys
++from pathlib import Path
++import numpy as np
++
++repo, out = Path(sys.argv[1]), sys.argv[2]
++sys.path.insert(0, str(repo / 'src'))
++from obs import RippleObs, BOOST_LOCATIONS          # noqa: E402
++from act import RippleAction, RippleLookupAction    # noqa: E402
++from rlgym_compat.math import euler_to_rotation     # noqa: E402
++
++rng = np.random.default_rng(11)
++table = RippleLookupAction().lookup_table
++jumps = np.where(table[:, 5] == 1)[0]
++
++
++class Phys:
++    def __init__(self, pos, vel, ang, pyr=(0., 0., 0.)):
++        self.position, self.linear_velocity, self.angular_velocity = np.array(pos), np.array(vel), np.array(ang)
++        self._m = euler_to_rotation(np.array(pyr, dtype=float))
++
++    def rotation_mtx(self):
++        return self._m
++
++    def forward(self):
++        return self._m[:, 0]
++
++    def up(self):
++        return self._m[:, 2]
++
++
++class Obj:
++    pass
++
++
++def f32(x):
++    return np.asarray(x, dtype=np.float32).astype(float).tolist()
++
++
++episodes = []
++for ep in range(240):
++    team = int(rng.integers(1, 4))
++    n = 2 * team
++    own = int(rng.integers(0, 2))
++    teams = [own] * team + [1 - own] * team          # the original lists the controlled cars first
++    kickoff = ep % 6 == 0
++    ground = rng.random(n) < .5
++    pads = rng.random(34) < .8
++    ball = None
++    steps = []
++    obs = parser = queue = actions = None
++    for t in range(40):
++        players = []
++        for i in range(n):
++            ground[i] ^= rng.random() < .25
++            still = kickoff and t == 0
++            p = dict(pos=f32(rng.uniform([-4000, -5000, 17], [4000, 5000, 1900])),
++                     vel=f32(np.zeros(3) if still else rng.uniform(-2300, 2300, 3)),
++                     ang=f32(rng.uniform(-5.5, 5.5, 3)), pyr=f32(rng.uniform([-1.5, -3.14, -3.14], [1.5, 3.14, 3.14])),
++                     team=teams[i], ground=bool(ground[i]), has_jumped=bool(rng.random() < .4), has_dj=bool(rng.random() < .2),
++                     has_flipped=bool(rng.random() < .2), air_since=float(np.float32(rng.uniform(0, 2))),
++                     demoed=bool(rng.random() < .04), boost=float(np.float32(rng.uniform(0, 100))))
++            players.append(p)
++        if kickoff and t < 3:
++            ball = [[0., 0., float(np.float32(92.75))], [0., 0., 0.], [0., 0., 0.]]
++        elif ball is None or rng.random() < .15:
++            ball = [f32(rng.uniform([-3800, -4800, 100], [3800, 4800, 1800])), f32(rng.uniform(-2000, 2000, 3)), f32(rng.uniform(-5, 5, 3))]
++        elif obs is not None:
++            nxt = obs.ball_predictions[1]            # free flight: next step is where the original predicted (reuse path)
++            ball = [f32(nxt[0:3]), f32(nxt[3:6]), f32(nxt[6:9])]
++        pads = pads ^ (rng.random(34) < .06)
++
++        state = Obj()
++        state.players = []
++        for p in players:
++            pl = Obj()
++            pl.car_data = Phys(p['pos'], p['vel'], p['ang'], p['pyr'])
++            pl.team_num, pl.is_demoed, pl.on_ground = p['team'], p['demoed'], p['ground']
++            pl.has_jump = not p['has_jumped']
++            pl.has_flip = (not p['has_flipped']) and (not p['has_dj']) and p['air_since'] < 1.25
++            pl.boost_amount = p['boost'] / 100
++            state.players.append(pl)
++        state.ball = Obj()
++        state.ball.position, state.ball.linear_velocity, state.ball.angular_velocity = map(np.array, ball)
++        state.boost_pads = pads.astype(np.float32)
++
++        if t == 0:
++            queue = np.zeros((6, team, 8))
++            obs = RippleObs(queue)
++            parser = RippleAction(queue)
++            obs.reset(state)
++            actions = np.nan_to_num(queue[-1], nan=0.).copy()
++        obs.pre_step(state, team, elapsed_ticks=4)
++        obs.prev_prev_actions[:team] = actions
++        expect = [x.astype(float).tolist() for x in obs.current_obs]
++        choice = np.where(rng.random(team) < .5, rng.choice(jumps, team), rng.integers(0, len(table), team))
++        actions = parser.parse_actions(choice, state)
++        steps.append(dict(players=players, ball=ball, pads=[bool(x) for x in pads], choice=[int(c) for c in choice],
++                          main=expect[0], others=expect[1], balls=expect[2], actions=expect[3], boosts=expect[4],
++                          applied=np.asarray(actions, dtype=float).tolist()))
++    episodes.append(dict(controlled=team, steps=steps))
++
++json.dump(dict(table=table.tolist(), episodes=episodes), open(out, 'w'))
++print('wrote', out, len(episodes), 'episodes,', sum(len(e['steps']) for e in episodes), 'steps; actions in table', len(table))
