@@ -132,6 +132,14 @@ namespace GGL {
 		std::shared_ptr<struct GauntletEval> gauntletRandom;
 		int64_t gauntletRandomLastIter = 0;
 		void RunGauntletRandom(Report& report);
+		// "Dead to us" modes (ExternalBotSpec::deadTeamSizeMask) are still checked once per 1B steps (user, 2026-12-07): timestep of the last
+		// such check per external bot, one per gauntlet. 0 = never: the first call arms it (first check 1B later). Saved with the external stats.
+		std::vector<int64_t> deadCheckTsKick, deadCheckTsRandom;
+		bool DeadCheckDue(std::vector<int64_t>& v, size_t i) {
+			if (v.size() < externalOpps.size()) v.resize(externalOpps.size(), 0);
+			if (v[i] <= 0) { v[i] = (int64_t)totalTimesteps; return false; }
+			return (int64_t)totalTimesteps - v[i] >= 1'000'000'000LL;
+		}
 
 		// Exploiter stack (docs/EXPLOITERS.md; opaque here like the members above). exploiterRun: this process is an
 		// exploiter run (config.exploiter) - its frozen opponents and eval arenas. exploiterPool: this is the main run

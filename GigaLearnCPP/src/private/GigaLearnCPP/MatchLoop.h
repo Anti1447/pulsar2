@@ -38,6 +38,10 @@ namespace GGL {
 		double stepsTotal = 0;
 		// Who touched the ball first. Both in the same step = firstTouchBoth (a contested ball), counted for neither.
 		int firstTouchA = 0, firstTouchB = 0, firstTouchBoth = 0;
+		// Boost flow per side (2026-12-08, pad-timer test): summed over that side's cars, in boost units. Collected = rises of a car's boost
+		// between steps, used = falls (a pickup and a burn in the same step net out). Steps where the car is or was demoed are skipped
+		// (respawn refills). Per car-minute: collected / (seconds * playersPerTeam) * 60.
+		double collectedA = 0, collectedB = 0, usedA = 0, usedB = 0;
 	};
 
 	// Seeds RocketSim's global random engine for the scope, then puts it back exactly as it was. A gauntlet inside a
@@ -79,7 +83,8 @@ namespace GGL {
 				}
 		}
 
-		struct G { bool done = false; int steps = 0, firstTouch = -1; double touch[2] = {}, speed[2] = {}, boost[2] = {}; };
+		struct G { bool done = false; int steps = 0, firstTouch = -1; double touch[2] = {}, speed[2] = {}, boost[2] = {}, collected[2] = {}, used[2] = {};
+			std::vector<float> prevBoost; std::vector<uint8_t> prevValid; };
 		std::vector<G> games(N);
 		MatchResult res;
 		res.games = N;
@@ -111,8 +116,20 @@ namespace GGL {
 				const int aTeam = aTeamOf(a);
 				g.steps++;
 				bool touched[2] = {}; // [0] = A, [1] = B
-				for (auto& p : gs.players) {
+				if (g.prevBoost.size() != gs.players.size()) { g.prevBoost.assign(gs.players.size(), 0.f); g.prevValid.assign(gs.players.size(), 0); }
+				for (size_t pi = 0; pi < gs.players.size(); pi++) {
+					auto& p = gs.players[pi];
 					int side = ((int)p.team == aTeam) ? 0 : 1;
+					if (p.isDemoed) {
+						g.prevValid[pi] = 0;
+					} else {
+						if (g.prevValid[pi]) {
+							float d = p.boost - g.prevBoost[pi];
+							if (d > 0) g.collected[side] += d; else g.used[side] -= d;
+						}
+						g.prevBoost[pi] = p.boost;
+						g.prevValid[pi] = 1;
+					}
 					g.speed[side] += p.vel.Length() / mc.playersPerTeam;
 					g.boost[side] += p.boost / mc.playersPerTeam;
 					if (p.ballTouchedStep) {
@@ -140,6 +157,8 @@ namespace GGL {
 			res.touchStepsA += g.touch[0]; res.touchStepsB += g.touch[1];
 			res.speedA += g.speed[0]; res.speedB += g.speed[1];
 			res.boostA += g.boost[0]; res.boostB += g.boost[1];
+			res.collectedA += g.collected[0]; res.collectedB += g.collected[1];
+			res.usedA += g.used[0]; res.usedB += g.used[1];
 			if (g.firstTouch == 0) res.firstTouchA++;
 			if (g.firstTouch == 1) res.firstTouchB++;
 			if (g.firstTouch == -2) res.firstTouchBoth++;

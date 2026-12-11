@@ -16,8 +16,33 @@ namespace {
 		GGL::PPOLearner* ppo = nullptr;
 		GGL::ModelSet* models = nullptr; // another checkpoint's policy; null = the live one
 		bool deterministic = true;
+		// PAD-TIMER BUG REPLAY (2026-12-08, GGL_PADBUG_TEST): when true, this side's observations carry the RLBot client's pre-fix pad
+		// timers. The client fed RLBot's "seconds SINCE pickup" where training used RocketSim's "seconds UNTIL respawn", so every
+		// inactive pad's obs value 1/(1+t) became 1/(1+(respawn - t)). Patched in place on this side's rows only, before inference.
+		bool padTimerBug = false;
+		static constexpr int PAD_OBS_OFFSET = 9 + RLGC::Action::ELEM_AMOUNT; // AdvancedObsPadded: ball pos/vel/angVel, prevAction, then the pads
+		long long padsPatched = 0;
 
 		void BeginServe(int numPlayers) {}
+
+		static void ApplyPadTimerBug(torch::Tensor& obs, long long& patched) {
+			using RLGC::CommonValues::BOOST_LOCATIONS;
+			constexpr int N = RLGC::CommonValues::BOOST_LOCATIONS_AMOUNT;
+			auto o = obs.accessor<float, 2>();
+			for (int r = 0; r < o.size(0); r++) {
+				for (int k = 0; k < N; k++) {
+					float& v = o[r][PAD_OBS_OFFSET + k];
+					if (!(v > 0.f && v <= 1.f + 1e-6f))
+						RG_ERR_CLOSE("PADBUG: obs[" << PAD_OBS_OFFSET + k << "] = " << v << " is not a pad value in (0, 1]; the pad offset is wrong");
+					if (v >= 1.f) continue; // active pad: RLBot sends timer 0, the obs is 1 either way
+					float left = 1.f / v - 1.f; // what training saw: seconds until respawn
+					float respawn = BOOST_LOCATIONS[k].z > 72.f ? 10.f : 4.f;
+					float since = std::max(0.f, respawn - left); // what RLBot sent: seconds since pickup
+					v = 1.f / (1.f + since);
+					patched++;
+				}
+			}
+		}
 
 		void Act(const std::vector<RLGC::GameState>&, const std::vector<bool>& isOurs,
 			const std::vector<uint8_t>&, std::vector<int>& outActionIdx) {
@@ -30,7 +55,12 @@ namespace {
 				return;
 
 			torch::Tensor tRows = torch::tensor(rows);
-			torch::Tensor tObs = GGL::DIMLIST2_TO_TENSOR<float>(env->state.obs).index_select(0, tRows).to(ppo->device, true);
+			torch::Tensor tObs = GGL::DIMLIST2_TO_TENSOR<float>(env->state.obs).index_select(0, tRows);
+			if (padTimerBug) {
+				tObs = tObs.contiguous().clone();
+				ApplyPadTimerBug(tObs, padsPatched);
+			}
+			tObs = tObs.to(ppo->device, true);
 			torch::Tensor tMasks = GGL::DIMLIST2_TO_TENSOR<uint8_t>(env->state.actionMasks).index_select(0, tRows).to(ppo->device, true);
 			torch::Tensor tActions, tLogProbs;
 			GGL::PPOLearner::InferActionsFromModels(
@@ -156,4 +186,29 @@ GGL::MatchResult GGL::PlayPolicyMatch(PPOLearner* ppo, RLGC::EnvSet& env, ModelS
 	ScopedRandSeed rand(seed);
 	torch::manual_seed(seed);
 	return PlayMatch(env, ours, theirs, games, mc);
+}
+
+GGL::MatchResult GGL::PlayPadBugMatch(PPOLearner* ppo, RLGC::EnvSet& env, ModelSet& opp, int games, int teamSize, float maxSeconds,
+	bool bugOnA, bool bugOnB, unsigned seed, long long* padsPatched) {
+	using RLGC::CommonValues::BOOST_LOCATIONS;
+	constexpr int N = RLGC::CommonValues::BOOST_LOCATIONS_AMOUNT;
+	for (int k = 0; k < N; k++) // the orange side reads the pads in reverse order; the big-pad test must not care
+		if ((BOOST_LOCATIONS[k].z > 72.f) != (BOOST_LOCATIONS[N - 1 - k].z > 72.f))
+			RG_ERR_CLOSE("PADBUG: big pads are not symmetric under the orange inversion");
+	PolicyController ours, theirs;
+	ours.env = theirs.env = &env;
+	ours.ppo = theirs.ppo = ppo;
+	theirs.models = &opp;
+	ours.deterministic = theirs.deterministic = true;
+	ours.padTimerBug = bugOnA;
+	theirs.padTimerBug = bugOnB;
+	MatchConfig mc;
+	mc.playersPerTeam = teamSize;
+	mc.maxSeconds = maxSeconds;
+	mc.alternateSides = true;
+	ScopedRandSeed rand(seed);
+	torch::manual_seed(seed);
+	MatchResult r = PlayMatch(env, ours, theirs, games, mc);
+	if (padsPatched) *padsPatched = ours.padsPatched + theirs.padsPatched;
+	return r;
 }

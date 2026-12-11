@@ -61,6 +61,7 @@ namespace GGL {
 		DICE,         // path = folder with SHARED_HEAD.lt + POLICY.lt (V1XT1/Dice-BotPackV5; 1v1 and 2v2 arenas only)
 		RIPPLE,       // path = the TorchScript file made by tools/convert_ripple.py (Rolv's Ripple v1.1, CC BY-NC-SA 4.0); needs tickSkip 4, answers with raw controls
 		FURY,         // path = folder with SHARED_HEAD.lt + POLICY.lt (HappyBavarian07/FuryBotpack, MIT); answers with raw controls, wrapped like the other 8-tick bots
+		MEGABYTE,     // path = folder with SHARED_HEAD.lt + POLICY.lt (SubparN0va/ByteBotpack Megabyte, MIT); answers with raw controls, wrapped like the other 8-tick bots
 		PULSAR2,      // path = a packaged Pulsar2 release's checkpoint folder (SHARED_HEAD.lt + POLICY.lt), 6.x architecture and obs (278)
 	};
 	struct ExternalBotSpec {
@@ -71,6 +72,9 @@ namespace GGL {
 		// Retired from training in some game modes only (user rule 2026-12-02: a bot holding 75% in a mode for 1B steps stops serving THAT mode;
 		// docs/BOT_RETIREMENT.md). Bit n set = arenas with n players per team are not served by this bot. It stays loaded and in the gauntlet.
 		int retiredTeamSizeMask = 0;
+		// "Dead to us" (user rule 2026-12-07, docs/BOT_RETIREMENT.md): >= 95% in BOTH gauntlets over 1B steps. Bit n set = skipped in the kickoff
+		// AND random-start gauntlets for n per team (no measurement at all there), and never serves that mode (main() ORs it into retiredTeamSizeMask).
+		int deadTeamSizeMask = 0;
 		// Relative chance of being the bot picked on a serve iteration (all 1 = the uniform pick). serveFrac, the total, does not change.
 		float serveWeight = 1.f;
 	};

@@ -39,4 +39,9 @@ namespace GGL {
 	// Policy against policy by the gauntlet's game rules (offline head-to-head, GGL_H2H_MATCH): the loaded policy is side A, blue in
 	// even arenas and orange in odd ones, against `opp` (same architecture). env holds `games` 1v1 arenas with their reset and terminals.
 	MatchResult PlayPolicyMatch(class PPOLearner* ppo, RLGC::EnvSet& env, struct ModelSet& opp, int games, float maxSeconds, bool deterministic, unsigned seed);
+
+	// Pad-timer bug replay (GGL_PADBUG_TEST, 2026-12-08): the loaded policy (A) against `opp` (B), argmax, `teamSize` per team, A blue in even
+	// arenas. bugOnA/bugOnB give that side the RLBot client's pre-fix pad timers (seconds since pickup instead of until respawn).
+	MatchResult PlayPadBugMatch(class PPOLearner* ppo, RLGC::EnvSet& env, struct ModelSet& opp, int games, int teamSize, float maxSeconds,
+		bool bugOnA, bool bugOnB, unsigned seed, long long* padsPatched = nullptr);
 }

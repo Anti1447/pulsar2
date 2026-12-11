@@ -27,12 +27,14 @@
 #include <private/GigaLearnCPP/DecimatedOpponent.h>
 #include <private/GigaLearnCPP/RippleOpponent.h>
 #include <private/GigaLearnCPP/FuryOpponent.h>
+#include <private/GigaLearnCPP/MegabyteOpponent.h>
 #include <private/GigaLearnCPP/RawControls.h>
 #include <private/GigaLearnCPP/TeacherDisagree.h>
 #include <private/GigaLearnCPP/GraphedPolicy.h>
 #include <RLGymCPP/TerminalConditions/NoTouchCondition.h>
 #include <RLGymCPP/TerminalConditions/GoalScoreCondition.h>
 #include <RLGymCPP/StateSetters/FuzzedKickoffState.h>
+#include <RLGymCPP/StateSetters/SeededPairState.h>
 #include <private/GigaLearnCPP/ExternalPlayMonitor.h>
 #include <private/GigaLearnCPP/ExploiterPool.h>
 #include <private/GigaLearnCPP/ExploiterEval.h>
@@ -346,6 +348,8 @@ GGL::Learner::Learner(EnvCreateFn envCreateFn, LearnerConfig config, StepCallbac
 				externalOpps.push_back(std::make_shared<RippleOpponent>(spec.path, device));
 			} else if (spec.kind == ExternalBotKind::FURY)
 				externalOpps.push_back(std::make_shared<FuryOpponent>(spec.path, device));
+			else if (spec.kind == ExternalBotKind::MEGABYTE)
+				externalOpps.push_back(std::make_shared<MegabyteOpponent>(spec.path, device));
 			else
 				externalOpps.push_back(std::make_shared<GGLBotOpponent>(
 					spec.kind == ExternalBotKind::GALACTUS_V2 ? GGLBotKind::GALACTUS_V2
@@ -594,6 +598,8 @@ void GGL::Learner::SaveStats(std::filesystem::path path) {
 			j[prefix + "_gauntlet_first_touch_both"] = g.firstTouchBoth;
 			j[prefix + "_gauntlet_mean_seconds"] = g.meanSeconds;
 		}
+		if (i < deadCheckTsKick.size()) j[prefix + "_dead_check_ts_kick"] = deadCheckTsKick[i];
+		if (i < deadCheckTsRandom.size()) j[prefix + "_dead_check_ts_random"] = deadCheckTsRandom[i];
 	}
 	j["gauntlet_last_iter"] = gauntletLastIter;
 	j["gauntlet_random_last_iter"] = gauntletRandomLastIter;
@@ -680,6 +686,10 @@ void GGL::Learner::LoadStats(std::filesystem::path path) {
 			g.firstTouchBoth = j.value(prefix + "_gauntlet_first_touch_both", (int64_t)0);
 			g.meanSeconds = j.value(prefix + "_gauntlet_mean_seconds", 0.0);
 		}
+		deadCheckTsKick.resize(externalOpps.size(), 0);
+		deadCheckTsRandom.resize(externalOpps.size(), 0);
+		deadCheckTsKick[i] = j.value(prefix + "_dead_check_ts_kick", (int64_t)0);
+		deadCheckTsRandom[i] = j.value(prefix + "_dead_check_ts_random", (int64_t)0);
 	}
 	gauntletLastIter = j.value("gauntlet_last_iter", (int64_t)0);
 	gauntletRandomLastIter = j.value("gauntlet_random_last_iter", (int64_t)0);
@@ -716,24 +726,30 @@ void GGL::Learner::RunGauntletRandom(Report& report) {
 	for (int ts : gc.extraTeamSizes) sizes.push_back(ts);
 	for (size_t i = 0; i < externalOpps.size(); i++) {
 		const std::string& name = externalOpps[i]->name;
+		const int deadMask = i < config.externalOpponent.bots.size() ? config.externalOpponent.bots[i].deadTeamSizeMask : 0;
+		const bool deadDue = deadMask && DeadCheckDue(deadCheckTsRandom, i);
 		for (int ts : sizes) {
 			if (ts > externalOpps[i]->MaxTeamSize())
 				continue;
+			const bool dead = ts < 31 && ((deadMask >> ts) & 1);
+			if (dead && !deadDue)
+				continue; // "dead to us" in this mode: measured only once per 1B steps
 			MatchResult r = gauntletRandom->Run(ppo, *externalOpps[i], ts);
 			std::string mode = std::to_string(ts) + "v" + std::to_string(ts);
 			float g = (float)RS_MAX(r.games, 1), win = 100.f * r.winsA / g;
 			report["GauntletRandom/" + name + "/" + mode + " Win %"] = win;
 			report["GauntletRandom/" + name + "/" + mode + " Draw %"] = 100.f * r.draws / g;
 			report["GauntletRandom/" + name + "/" + mode + " Loss %"] = 100.f * r.winsB / g;
-			modeWinSum[ts] += win;
-			modeBots[ts]++;
+			if (dead) line["dead_checks"].push_back(name + "/" + mode); // tagged; kept out of the means
+			else { modeWinSum[ts] += win; modeBots[ts]++; }
 			// Same JSON shape as GAUNTLET_LOG.jsonl: 1v1 keys at the bot level, 2v2/3v3 nested
 			nlohmann::json one = { {"games", r.games}, {"wins", r.winsA}, {"losses", r.winsB}, {"draws", r.draws},
 				{"first_touch_us", r.firstTouchA}, {"first_touch_bot", r.firstTouchB}, {"first_touch_both", r.firstTouchBoth}, {"mean_game_s", r.seconds / g} };
 			if (ts == 1) { for (auto it = one.begin(); it != one.end(); ++it) line[name][it.key()] = it.value(); }
 			else line[name][mode] = one;
-			RG_LOG(" > random " << name << " " << mode << ": " << r.winsA << "W " << r.winsB << "L " << r.draws << "D");
+			RG_LOG(" > random " << name << " " << mode << ": " << r.winsA << "W " << r.winsB << "L " << r.draws << "D" << (dead ? " (dead-to-us check)" : ""));
 		}
+		if (deadDue) deadCheckTsRandom[i] = (int64_t)totalTimesteps;
 	}
 	for (auto& kv : modeWinSum)
 		report["GauntletRandom/Mean " + std::to_string(kv.first) + "v" + std::to_string(kv.first) + " Win %"] = kv.second / (float)modeBots[kv.first];
@@ -759,11 +775,17 @@ void GGL::Learner::RunGauntlet(Report& report) {
 	line["total_timesteps"] = totalTimesteps;
 	line["iteration"] = totalIterations;
 	float winSum = 0, touchSum = 0;
+	int bots1v1 = 0; // bots measured in 1v1 (a "dead to us" bot is skipped)
 	std::map<int, float> modeWinSum = {};
 	std::map<int, int> modeBots = {};
 	for (size_t i = 0; i < externalOpps.size(); i++) {
-		MatchResult r = gauntlet->Run(ppo, *externalOpps[i]);
+		const int deadMask = i < config.externalOpponent.bots.size() ? config.externalOpponent.bots[i].deadTeamSizeMask : 0;
 		const std::string& name = externalOpps[i]->name;
+		const bool deadDue = deadMask && DeadCheckDue(deadCheckTsKick, i);
+		const bool dead1 = (deadMask >> 1) & 1;
+		if (!dead1 || deadDue) {
+		if (!dead1) bots1v1++;
+		MatchResult r = gauntlet->Run(ppo, *externalOpps[i]);
 		float g = (float)RS_MAX(r.games, 1);
 		float win = 100.f * r.winsA / g, ftUs = 100.f * r.firstTouchA / g;
 		report["Gauntlet/" + name + "/Win %"] = win;
@@ -773,8 +795,8 @@ void GGL::Learner::RunGauntlet(Report& report) {
 		report["Gauntlet/" + name + "/First Touch Bot %"] = 100.f * r.firstTouchB / g;
 		report["Gauntlet/" + name + "/First Touch Both %"] = 100.f * r.firstTouchBoth / g;
 		report["Gauntlet/" + name + "/Mean Game s"] = (float)(r.seconds / g);
-		winSum += win;
-		touchSum += ftUs;
+		if (dead1) line["dead_checks"].push_back(name + "/1v1"); // tagged; kept out of the 1v1 mean and the best-gauntlet score
+		else { winSum += win; touchSum += ftUs; }
 
 		GauntletResult& last = gauntletLast[i];
 		last.iteration = (int64_t)totalIterations;
@@ -792,12 +814,16 @@ void GGL::Learner::RunGauntlet(Report& report) {
 			{"mean_game_s", r.seconds / g} };
 		RG_LOG(" > " << name << ": " << r.winsA << "W " << r.winsB << "L " << r.draws << "D, first touch us " << ftUs
 			<< "% bot " << 100.f * r.firstTouchB / g << "% both " << 100.f * r.firstTouchBoth / g << "%");
+		} // end 1v1 (skipped when "dead to us" in 1v1)
 
 		// 2v2 / 3v3 (config.gauntlet.extraTeamSizes): same bot, same seed, our whole team vs its whole team. Reported beside the 1v1
 		// keys; the 1v1 mean, the persisted last result and the best-gauntlet score stay 1v1 so the old series is unbroken.
 		for (int ts : gc.extraTeamSizes) {
 			if (ts > externalOpps[i]->MaxTeamSize())
 				continue;
+			const bool deadX = ts < 31 && ((deadMask >> ts) & 1);
+			if (deadX && !deadDue)
+				continue; // "dead to us" in this mode: measured only once per 1B steps
 			MatchResult rx = gauntlet->Run(ppo, *externalOpps[i], ts);
 			std::string mode = std::to_string(ts) + "v" + std::to_string(ts);
 			float gx = (float)RS_MAX(rx.games, 1), winX = 100.f * rx.winsA / gx;
@@ -805,19 +831,20 @@ void GGL::Learner::RunGauntlet(Report& report) {
 			report["Gauntlet/" + name + "/" + mode + " Draw %"] = 100.f * rx.draws / gx;
 			report["Gauntlet/" + name + "/" + mode + " Loss %"] = 100.f * rx.winsB / gx;
 			report["Gauntlet/" + name + "/" + mode + " First Touch Us %"] = 100.f * rx.firstTouchA / gx;
-			modeWinSum[ts] += winX;
-			modeBots[ts]++;
+			if (deadX) line["dead_checks"].push_back(name + "/" + mode); // tagged; kept out of the means
+			else { modeWinSum[ts] += winX; modeBots[ts]++; }
 			line[name][mode] = { {"games", rx.games}, {"wins", rx.winsA}, {"losses", rx.winsB}, {"draws", rx.draws},
 				{"first_touch_us", rx.firstTouchA}, {"mean_game_s", rx.seconds / gx} };
-			RG_LOG(" > " << name << " " << mode << ": " << rx.winsA << "W " << rx.winsB << "L " << rx.draws << "D");
+			RG_LOG(" > " << name << " " << mode << ": " << rx.winsA << "W " << rx.winsB << "L " << rx.draws << "D" << (deadX ? " (dead-to-us check)" : ""));
 		}
+		if (deadDue) deadCheckTsKick[i] = (int64_t)totalTimesteps;
 	}
 	for (auto& kv : modeWinSum)
 		report["Gauntlet/Mean " + std::to_string(kv.first) + "v" + std::to_string(kv.first) + " Win %"] = kv.second / (float)modeBots[kv.first];
-	float nb = (float)RS_MAX((int)externalOpps.size(), 1);
+	float nb = (float)RS_MAX(bots1v1, 1); // == externalOpps.size() unless a bot is "dead to us" in 1v1
 	report["Gauntlet/Mean Win %"] = winSum / nb;
 	report["Gauntlet/Mean First Touch Us %"] = touchSum / nb;
-	report["Gauntlet/Games"] = (float)(gc.gamesPerBot * (int)externalOpps.size());
+	report["Gauntlet/Games"] = (float)(gc.gamesPerBot * bots1v1);
 	RG_LOG(" > mean win " << winSum / nb << "%, mean first touch " << touchSum / nb << "%, " << timer.Elapsed() << "s");
 
 	if (!config.checkpointFolder.empty()) {
@@ -1547,6 +1574,52 @@ void GGL::Learner::Start() {
 				<< ",\"ft_us\":" << r.firstTouchA << ",\"ft_bot\":" << r.firstTouchB << ",\"ft_both\":" << r.firstTouchBoth
 				<< ",\"mean_s\":" << (r.games ? r.seconds / r.games : 0.0) << ",\"seed\":" << gc.seed << ",\"secs\":" << gc.maxGameTime << "}" << std::endl;
 		}
+		return;
+	}
+	// PAD-TIMER BUG REPLAY (2026-12-08): GGL_PADBUG_TEST=1 plays the loaded checkpoint against itself in 1v1/2v2/3v3, kickoff and random
+	// starts (the gauntlet's rules: argmax, NoTouch 10 s kickoff / 20 s random, 60 s 1v1 / 120 s team cap), A blue in even arenas. Three runs
+	// per cell: no bug (noise floor), bug on B, bug on A ("bug" = the RLBot client's pre-fix pad timers, GauntletEval.cpp). Prints one
+	// PADBUG_RESULT line per run with W/D/L and per-side boost average, collected and used per car-minute. Never trains, never saves.
+	// GGL_PADBUG_GAMES (1024 per run), GGL_PADBUG_SEED (424242).
+	if (const char* pb = std::getenv("GGL_PADBUG_TEST"); pb && pb[0] && std::string(pb) != "0") {
+		auto envInt = [](const char* k, int d) { const char* v = std::getenv(k); return (v && v[0]) ? std::atoi(v) : d; };
+		const int games = envInt("GGL_PADBUG_GAMES", 1024);
+		const unsigned seed = (unsigned)envInt("GGL_PADBUG_SEED", 424242);
+		if (!config.gauntlet.envCreateFn || !config.gauntlet.teamEnvCreateFn)
+			RG_ERR_CLOSE("GGL_PADBUG_TEST needs config.gauntlet.envCreateFn and teamEnvCreateFn (run with --pulsar3)");
+		ModelSet opp = ppo->GetPolicyModels().CloneAll();
+		for (int randomStart = 0; randomStart <= 1; randomStart++) {
+			for (int ts = 1; ts <= 3; ts++) {
+				RLGC::EnvSetConfig ec = envSet->config;
+				ec.numArenas = games;
+				ec.envCreateFn = (ts == 1) ? config.gauntlet.envCreateFn : config.gauntlet.teamEnvCreateFn(ts);
+				RLGC::EnvSet* env = new RLGC::EnvSet(ec);
+				for (int i = 0; i < (int)env->arenas.size(); i++) {
+					env->rewards[i].clear();
+					env->stateSetters[i] = { randomStart ? (RLGC::StateSetter*)new RLGC::SeededPairState(seed, i) : (RLGC::StateSetter*)new RLGC::FuzzedKickoffState() };
+					env->terminalConditions[i] = { new RLGC::NoTouchCondition(randomStart ? 20 : 10), new RLGC::GoalScoreCondition() };
+					if (env->state.gameStates[i].players.size() != (size_t)ts * 2)
+						RG_ERR_CLOSE("GGL_PADBUG_TEST: arena " << i << " is not " << ts << "v" << ts);
+				}
+				const float maxSecs = ts == 1 ? config.gauntlet.maxGameTime : config.gauntlet.maxGameTimeTeam;
+				const char* labels[3] = { "none", "B", "A" };
+				for (int run = 0; run < 3; run++) {
+					long long patched = 0;
+					MatchResult r = PlayPadBugMatch(ppo, *env, opp, games, ts, maxSecs, run == 2, run == 1, seed + 1000 * ts + 10 * randomStart, &patched);
+					const double carMin = r.seconds * ts / 60.0; // per side
+					const double steps = r.stepsTotal > 0 ? r.stepsTotal : 1;
+					std::cout << "PADBUG_RESULT {\"mode\":\"" << ts << "v" << ts << "\",\"start\":\"" << (randomStart ? "random" : "kickoff")
+						<< "\",\"bug\":\"" << labels[run] << "\",\"games\":" << r.games << ",\"winsA\":" << r.winsA << ",\"winsB\":" << r.winsB << ",\"draws\":" << r.draws
+						<< ",\"seconds\":" << r.seconds << ",\"boostAvgA\":" << r.boostA / steps << ",\"boostAvgB\":" << r.boostB / steps
+						<< ",\"collectedPerMinA\":" << r.collectedA / carMin << ",\"collectedPerMinB\":" << r.collectedB / carMin
+						<< ",\"usedPerMinA\":" << r.usedA / carMin << ",\"usedPerMinB\":" << r.usedB / carMin
+						<< ",\"touchA\":" << r.touchStepsA << ",\"touchB\":" << r.touchStepsB
+						<< ",\"padsPatched\":" << patched << ",\"seed\":" << seed << "}" << std::endl;
+				}
+				delete env;
+			}
+		}
+		opp.Free();
 		return;
 	}
 	if (const char* h2h = std::getenv("GGL_H2H_OPP"); h2h && h2h[0]) {
