@@ -95,7 +95,12 @@ TEST(BoostStealScenarios) {
 	CHECK_NEAR(Steal(::Team::BLUE, oppCorner, 60, 30), 0.f, 1e-6);          // spending is not charged
 	CHECK_NEAR(Steal(::Team::ORANGE, ownCorner, 0, 100), 0.23f, 1e-5);      // mirrored for orange
 	CHECK_NEAR(Steal(::Team::BLUE, ownCorner, 0, 100), 0.f, 1e-6);          // own pad
-	CHECK_NEAR(Steal(::Team::BLUE, side, 0, 100), 0.f, 1e-6);               // midfield side pads are not steals
+	CHECK_NEAR(Steal(::Team::BLUE, side, 0, 100), 0.115f, 1e-5);            // middle big pad: half of the corner value (0.23 x 0.5), 2026-12-06
+	CHECK_NEAR(Steal(::Team::ORANGE, side, 0, 100), 0.115f, 1e-5);          // either team, no own side
+	CHECK_NEAR(Steal(::Team::BLUE, Vec(-3584, 0, 17), 40, 100), 0.063f, 1e-5); // the other middle pad, (0.18 + 0.03) x 0.6 x 0.5
+	CHECK_NEAR(Steal(::Team::BLUE, Vec(3584, 0, 17), 100, 100), 0.f, 1e-6); // nothing gained on a middle pad
+	CHECK_NEAR(Steal(::Team::BLUE, Vec(3584, 250, 17), 0, 100), 0.f, 1e-6); // outside the radius (3D distance with height)
+	CHECK_NEAR(Steal(::Team::BLUE, Vec(0, 0, 17), 0, 100), 0.f, 1e-6);      // kickoff spot is no pad
 	CHECK_NEAR(Steal(::Team::BLUE, Vec(3072, 4096 - 240, 17), 0, 100), 0.23f, 1e-5);
 	CHECK_NEAR(Steal(::Team::BLUE, Vec(3072, 4096 - 250, 17), 0, 100), 0.f, 1e-6); // 3D distance: the 56 uu height counts
 	CHECK_NEAR(Steal(::Team::BLUE, Vec(2688, 4608, 17), 0, 33.3f), 0.f, 1e-6);     // demo respawn spot
@@ -156,6 +161,47 @@ TEST(BoostStealEngineDetection) {
 			}
 	std::printf("STEALENGINE pickups=%d paid=%d\n", pickups, paid);
 	CHECK(pickups > 0);
+}
+
+// Real engine, middle big pad (3584, 0): an empty car driving over it is paid at half the corner value, for both teams
+TEST(BoostStealMiddleEngineDetection) {
+	bool ok = false;
+	for (const char* path : { "collision_meshes", "../collision_meshes", "build/collision_meshes" })
+		if (std::filesystem::exists(std::filesystem::path(path) / "soccar")) { RocketSim::Init(path); ok = true; break; }
+	if (!ok) return;
+	int pickups = 0, paid = 0; float maxPay = 0;
+	for (::Team team : { ::Team::BLUE, ::Team::ORANGE })
+	for (float speed : { 500.f, 1000.f, 1800.f })
+		for (float offset : { 0.f, 80.f, 160.f })
+			for (int phase = 0; phase < 4; phase++) {
+				Arena* arena = Arena::Create(GameMode::SOCCAR);
+				Car* car = arena->AddCar(team);
+				CarState cs = {};
+				cs.pos = Vec(3584 - offset, -900 - phase * speed / 120.f, 17);
+				cs.vel = Vec(0, speed, 0); cs.boost = 0;
+				cs.rotMat = Angle((float)M_PI / 2, 0, 0).ToRotMat();
+				car->SetState(cs);
+				car->controls.throttle = 1;
+				BoostStealReward r;
+				GameState g; g.deltaTime = 4.f / 120.f;
+				g.players.push_back(MakePlayer(1, 0, team, cs.pos));
+				g.players[0].boost = 0;
+				r.Reset(g); r.GetReward(g.players[0], g, false);
+				float last = 0; bool got = false, rewarded = false;
+				for (int step = 0; step < 200 && !got; step++) {
+					arena->Step(4);
+					const CarState st = car->GetState();
+					g.players[0].pos = st.pos; g.players[0].boost = st.boost;
+					const float v = r.GetReward(g.players[0], g, false);
+					if (st.boost - last > 50) { got = true; rewarded = v > 0; if (v > maxPay) maxPay = v; }
+					last = st.boost;
+				}
+				pickups += got; paid += rewarded;
+				delete arena;
+			}
+	std::printf("STEALMIDDLE pickups=%d paid=%d maxPay=%.3f\n", pickups, paid, maxPay);
+	CHECK(pickups > 0);
+	CHECK(maxPay < 0.1151f); // never above half the empty-tank corner value 0.23 x 0.5
 }
 
 // Size estimate on real play (GGL_SUPPORT_CKPT = Pulsar3 checkpoint): self-play from seeded random starts; compares this reward at weight 1 with

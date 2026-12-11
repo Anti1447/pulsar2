@@ -40,6 +40,11 @@ namespace RLGC {
 		// 2026-12-06 mechanic probe (measurement only, Telemetry/WavedashTickProbe.h MechTick): counts over the ticks of the step
 		int tickTouches = 0, tickBigJumpTouches = 0, tickResetEdges = 0, tickResetAfterTouch = 0, tickResetUsedFast = 0, tickDodgeStarts = 0;
 		int tickDodgeSoonAfterTouch = 0, tickTouchThenDodge = 0, tickDodgeThenTouch = 0;
+		// 2026-12-06 pinch probe (measurement only, WavedashTickProbe.h PinchTick/PinchPair); pinchSurf indexed by PinchSurface
+		int tickPinches = 0, tickPinchSurf[6] = {}, tickGoodPinches = 0, tickPinchTowardNet = 0, tickTeamTouches = 0, tickTeamPinches = 0;
+		int tickSqueezeTouches = 0, tickSqueezePinches = 0, tickJump1000 = 0, tickJump2500 = 0;
+		int tickTeamTouches4 = 0, tickTeamPinches4 = 0, tickSqzOwnPinches = 0, tickSqzOwnGood = 0, tickSqzOwnSurf[6] = {};
+		float tickPinchSpeedSum = 0, tickPinchMaxSpeed = 0;
 
 		// Called before updating to reset the per-step state
 		void ResetBeforeStep();

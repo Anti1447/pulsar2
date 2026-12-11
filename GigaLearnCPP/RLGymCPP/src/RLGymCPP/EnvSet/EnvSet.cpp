@@ -224,6 +224,16 @@ void RLGC::EnvSet::StepSecondHalf(const IList& actionIndices, bool async) {
 							WavedashTickProbe::Landed(probe[i], cs, ballNow.pos, t);
 						const bool touch = (*it)->_ballHitInfo.isValid && (*it)->_ballHitInfo.tickCountWhenHit == arena->tickCount - 1;
 						WavedashTickProbe::MechTick(probe[i], cs, cs.isFlipping && !wasFlipping && !cs.isOnGround, touch, ballJump, t);
+						WavedashTickProbe::PinchTick(probe[i], touch, ballJump, ballNow, (*it)->team == Team::BLUE);
+					}
+					{ // pairs: a touch within 2 ticks of another car's touch (teammate = team touch/pinch, opponent = squeeze)
+						auto ia = arena->_cars.begin();
+						for (size_t i = 0; i < probe.size(); i++, ia++) {
+							if (probe[i].lastTouch != probe[i].ticks - 1) continue; // did not touch on this tick
+							auto ib = arena->_cars.begin();
+							for (size_t j = 0; j < probe.size(); j++, ib++)
+								if (j != i) WavedashTickProbe::PinchPair(probe[i], probe[j], (*ia)->team == (*ib)->team, probe[i].lastTouchJump);
+						}
 					}
 				}
 				tickProbeOut = &probe;
@@ -252,6 +262,11 @@ void RLGC::EnvSet::StepSecondHalf(const IList& actionIndices, bool async) {
 					pl.tickTouches = m.touches; pl.tickBigJumpTouches = m.bigJumpTouches; pl.tickResetEdges = m.resetEdges;
 					pl.tickResetAfterTouch = m.resetAfterTouch; pl.tickResetUsedFast = m.resetUsedFast; pl.tickDodgeStarts = m.dodgeStarts;
 					pl.tickDodgeSoonAfterTouch = m.dodgeSoonAfterTouch; pl.tickTouchThenDodge = m.touchThenDodgeSameStep; pl.tickDodgeThenTouch = m.dodgeThenTouchSameStep;
+					pl.tickPinches = m.pinches; pl.tickGoodPinches = m.goodPinches; pl.tickPinchTowardNet = m.pinchTowardNet;
+					pl.tickTeamTouches = m.teamTouches; pl.tickTeamPinches = m.teamPinches; pl.tickSqueezeTouches = m.squeezeTouches; pl.tickSqueezePinches = m.squeezePinches;
+					pl.tickJump1000 = m.jump1000; pl.tickJump2500 = m.jump2500; pl.tickPinchSpeedSum = m.pinchSpeedSum; pl.tickPinchMaxSpeed = m.pinchMaxSpeed;
+					for (int k = 0; k < 6; k++) { pl.tickPinchSurf[k] = m.pinchSurf[k]; pl.tickSqzOwnSurf[k] = m.sqzOwnSurf[k]; }
+					pl.tickTeamTouches4 = m.teamTouches4; pl.tickTeamPinches4 = m.teamPinches4; pl.tickSqzOwnPinches = m.sqzOwnPinches; pl.tickSqzOwnGood = m.sqzOwnGood;
 				}
 			}
 

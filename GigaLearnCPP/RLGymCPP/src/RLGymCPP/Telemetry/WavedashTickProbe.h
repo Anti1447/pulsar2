@@ -51,6 +51,16 @@ namespace RLGC {
 			int dodgeSoonAfterTouch = 0, touchThenDodgeSameStep = 0, dodgeThenTouchSameStep = 0;
 			float maxBallJump = 0;
 			int stepFirstTouch = -1, stepFirstDodge = -1;
+			// pinch probe (2026-12-06, measurement only): persistent
+			float lastTouchJump = 0;
+			int lastTouchSurf = -1; // surface of the last touch's pinch, -1 when that touch was not a pinch
+			bool lastTouchGood = false, lastTouchSqueezed = false;
+			// pinch probe: per-step outputs. pinchSurf[] indexed by PinchSurface; teamPinch / squeezePinch are TAGS that overlap the surface counts
+			int pinches = 0, pinchSurf[6] = {}, goodPinches = 0, pinchTowardNet = 0, teamTouches = 0, teamPinches = 0, squeezeTouches = 0, squeezePinches = 0;
+			int jump1000 = 0, jump2500 = 0;
+			// 4-tick team window (wider than the agreed 2) and the pinches an opponent squeezed (own pinch, once each): subtract from the totals for the non-squeeze view
+			int teamTouches4 = 0, teamPinches4 = 0, sqzOwnPinches = 0, sqzOwnGood = 0, sqzOwnSurf[6] = {};
+			float pinchSpeedSum = 0, pinchMaxSpeed = 0;
 		};
 
 		inline float Horizontal(const Vec& v) { return sqrtf(v.x * v.x + v.y * v.y); }
@@ -65,6 +75,12 @@ namespace RLGC {
 			c.touches = c.bigJumpTouches = c.resetEdges = c.resetAfterTouch = c.resetUsedFast = c.dodgeStarts = 0;
 			c.dodgeSoonAfterTouch = c.touchThenDodgeSameStep = c.dodgeThenTouchSameStep = 0;
 			c.maxBallJump = 0; c.stepFirstTouch = c.stepFirstDodge = -1;
+			c.pinches = c.goodPinches = c.pinchTowardNet = c.teamTouches = c.teamPinches = c.squeezeTouches = c.squeezePinches = 0;
+			c.jump1000 = c.jump2500 = 0;
+			c.teamTouches4 = c.teamPinches4 = c.sqzOwnPinches = c.sqzOwnGood = 0;
+			for (int k = 0; k < 6; k++) c.sqzOwnSurf[k] = 0;
+			for (int k = 0; k < 6; k++) c.pinchSurf[k] = 0;
+			c.pinchSpeedSum = c.pinchMaxSpeed = 0;
 		}
 
 		// Call after each tick with the car state. Returns true when this tick is a dodge landing that the reward would pay (the caller then
@@ -137,6 +153,75 @@ namespace RLGC {
 				c.touchThenDodgeSameStep = c.stepFirstTouch <= c.stepFirstDodge ? 1 : 0;
 				c.dodgeThenTouchSameStep = c.stepFirstTouch > c.stepFirstDodge ? 1 : 0;
 			}
+		}
+
+		// Pinch probe (2026-12-06, user-directed, MEASUREMENT ONLY). Definitions agreed with the user:
+		//   pinch        : a touch tick on which the ball's velocity changed by >= PINCH_JUMP (the same flat 1500 uu/s as the big-jump touch; the 1000 and
+		//                  2500 tails are counted too so the threshold can be judged from the panels). Labelled by the surface the ball is on (all surfaces).
+		//   team pinch   : a touch within PAIR_TICKS (2) ticks of a TEAMMATE's touch, with a pinch-sized jump on either tick (tag; "team touch" is the same without the jump)
+		//   squeeze      : the same with an OPPONENT's touch (a 50/50), its own category (tag; "squeeze touch" without the jump)
+		//   good pinch   : a pinch whose ball speed afterwards exceeds GOOD_SPEED (2200 uu/s) and whose velocity reaches the opponent goal line within GOAL_HALF_WIDTH
+		enum PinchSurface { SURF_GROUND = 0, SURF_SIDE_WALL, SURF_BACK_WALL, SURF_CEILING, SURF_CORNER, SURF_AIR, SURF_N };
+		constexpr float PINCH_JUMP = 1500.f, GOOD_SPEED = 2200.f, GOAL_HALF_WIDTH = 1200.f;
+		constexpr int PAIR_TICKS = 2;
+		inline int Surface(const Vec& p) {
+			const float dx = 4096.f - fabsf(p.x), dy = 5120.f - fabsf(p.y);
+			if (p.z > 2044.f - 150.f) return SURF_CEILING;
+			if (fabsf(p.x) > 3000.f && fabsf(p.y) > 4000.f && dx + dy < 1000.f) return SURF_CORNER;
+			if (dx < 200.f) return SURF_SIDE_WALL;
+			if (dy < 200.f) return SURF_BACK_WALL;
+			if (p.z < 150.f) return SURF_GROUND;
+			return SURF_AIR;
+		}
+		// blue attacks +y, orange -y
+		inline bool TowardOpponentNet(const Vec& pos, const Vec& vel, bool blue) {
+			const float dir = blue ? 1.f : -1.f;
+			if (vel.y * dir < 100.f) return false;
+			const float t = (5120.f * dir - pos.y) / vel.y;
+			return t >= 0 && fabsf(pos.x + vel.x * t) <= GOAL_HALF_WIDTH;
+		}
+		inline const char* SurfaceName(int k) {
+			static const char* n[SURF_N] = { "Ground", "Side Wall", "Back Wall", "Ceiling", "Corner", "Air" };
+			return n[k];
+		}
+		// Own-car part; call after MechTick for the same tick.
+		inline void PinchTick(Car& c, bool touch, float ballJump, const BallState& ball, bool blue) {
+			if (!touch) return;
+			c.lastTouchJump = ballJump; c.lastTouchSurf = -1; c.lastTouchGood = false; c.lastTouchSqueezed = false;
+			if (ballJump >= 1000.f) c.jump1000++;
+			if (ballJump >= 2500.f) c.jump2500++;
+			if (ballJump < PINCH_JUMP) return;
+			const float speed = ball.vel.Length();
+			const bool toward = TowardOpponentNet(ball.pos, ball.vel, blue);
+			c.pinches++;
+			c.lastTouchSurf = Surface(ball.pos);
+			c.pinchSurf[c.lastTouchSurf]++;
+			c.pinchSpeedSum += speed;
+			if (speed > c.pinchMaxSpeed) c.pinchMaxSpeed = speed;
+			if (toward) c.pinchTowardNet++;
+			if (toward && speed > GOOD_SPEED) { c.goodPinches++; c.lastTouchGood = true; }
+		}
+		constexpr int PAIR_TICKS_WIDE = 4;
+		inline void SqueezeOwn(Car& c) { // an opponent touched within the window of this car's last touch: if that touch was a pinch, count it once as squeezed
+			if (c.lastTouchSurf < 0 || c.lastTouchSqueezed) return;
+			c.lastTouchSqueezed = true; c.sqzOwnPinches++; c.sqzOwnSurf[c.lastTouchSurf]++;
+			if (c.lastTouchGood) c.sqzOwnGood++;
+		}
+		// Pair part: `a` touched on this tick (after PinchTick), `b` is another car. Credits BOTH cars once for the event: the later toucher's tick is
+		// the one that sees it, so the earlier toucher is credited here too. `sameTeam` selects team vs squeeze.
+		inline void PinchPair(Car& a, Car& b, bool sameTeam, float ballJump) {
+			const int now = a.ticks - 1;
+			if (b.lastTouch >= 0 && b.lastTouch <= now && now - b.lastTouch <= PAIR_TICKS_WIDE && sameTeam) { // 4-tick team window (superset of the 2-tick one)
+				const bool wide = ballJump >= PINCH_JUMP || b.lastTouchJump >= PINCH_JUMP;
+				a.teamTouches4++; if (b.lastTouch != now) b.teamTouches4++;
+				if (wide) { a.teamPinches4++; if (b.lastTouch != now) b.teamPinches4++; }
+			}
+			if (b.lastTouch < 0 || now - b.lastTouch > PAIR_TICKS || b.lastTouch > now) return;
+			if (!sameTeam) { SqueezeOwn(a); if (b.lastTouch != now) SqueezeOwn(b); }
+			const bool pinch = ballJump >= PINCH_JUMP || b.lastTouchJump >= PINCH_JUMP;
+			const bool both = b.lastTouch != now; // a same-tick pair is seen from both cars' own passes: credit only `a` then
+			if (sameTeam) { a.teamTouches++; if (both) b.teamTouches++; if (pinch) { a.teamPinches++; if (both) b.teamPinches++; } }
+			else { a.squeezeTouches++; if (both) b.squeezeTouches++; if (pinch) { a.squeezePinches++; if (both) b.squeezePinches++; } }
 		}
 	}
 }

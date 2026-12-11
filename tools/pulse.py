@@ -128,7 +128,7 @@ for label, subset in (('latest', rows[-1:]), ('last 4', rows[-4:]), ('4 before',
     print(f"gauntlet {label} @{subset[-1]['total_timesteps'] / 1e9:.3f}B: 1v1 four {pct(subset, four)} | Pulsar2 {pct(subset, ['Pulsar2'])}"
           f" | 2v2 {pct(subset, everyone, '2v2')} | 3v3 {pct(subset, everyone, '3v3')}")
     # Ripple and Fury joined the gauntlet 2026-12-01 (docs/NEW_OPPONENTS.md); kept apart so the lines above stay comparable with earlier checks
-    for bot in ('Ripple', 'Fury'):
+    for bot in ('Ripple', 'Fury', 'Megabyte'):
         have = [r for r in subset if bot in r]
         if have:
             print(f"gauntlet {label} {bot} ({len(have)} checks): 1v1 {pct(have, [bot])} | 2v2 {pct(have, [bot], '2v2')} | 3v3 {pct(have, [bot], '3v3')}")
