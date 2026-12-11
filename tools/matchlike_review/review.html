@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MatchLike Sign-off</title>
+<style>
+  :root { --bg:#14161a; --panel:#1d2026; --line:#2e333b; --text:#e6e8eb; --muted:#9aa3ad; --accent:#5aa9ff; --pass:#3fb950; --fail:#f85149; --change:#d29922; --blue:#4c8dff; --orange:#ff8c3a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px 12px; background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:15px; margin:0 12px 0 0; }
+  button, select, input[type=range] { background:#262a31; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 9px; font:inherit; cursor:pointer; }
+  button.on { background:var(--accent); color:#000; border-color:var(--accent); }
+  button:disabled { opacity:.4; cursor:default; }
+  .group { display:flex; gap:4px; align-items:center; padding-right:10px; border-right:1px solid var(--line); }
+  .group:last-child { border-right:0; }
+  .lbl { color:var(--muted); font-size:12px; margin-right:2px; }
+  #stage { position:relative; height:62vh; min-height:320px; background:#000; }
+  #stage iframe { width:100%; height:100%; border:0; display:block; }
+  #hud { position:absolute; left:10px; top:10px; background:rgba(0,0,0,.65); padding:6px 10px; border-radius:6px; max-width:70%; pointer-events:none; }
+  #hud .id { font-weight:600; }
+  #hud .desc { color:#cfd5db; font-size:13px; }
+  #povbar { display:flex; flex-wrap:wrap; gap:4px; padding:6px 12px; background:var(--panel); border-bottom:1px solid var(--line); align-items:center; }
+  .chip { display:inline-block; padding:1px 6px; border-radius:10px; font-size:11px; margin:1px; border:1px solid var(--line); color:var(--muted); }
+  .chip.seen { background:#1f3b26; color:#9be9a8; border-color:#2f5a38; }
+  .team0 { border-left:4px solid var(--blue); }
+  .team1 { border-left:4px solid var(--orange); }
+  #tablewrap { padding:8px 12px 40px; }
+  #summary { margin:4px 0 8px; color:var(--muted); }
+  table { border-collapse:collapse; width:100%; }
+  th, td { border-bottom:1px solid var(--line); padding:5px 6px; vertical-align:top; text-align:left; }
+  th { color:var(--muted); font-weight:500; position:sticky; top:52px; background:var(--bg); }
+  tr.current { background:#1b2a3d; }
+  tr.isdone td.desc, tr.isdone td.idcell button { opacity:.45; }
+  td.idcell { white-space:nowrap; }
+  td.idcell button { padding:2px 6px; font-size:12px; }
+  td.desc { color:#cfd5db; min-width:240px; }
+  td select { padding:3px 5px; }
+  td textarea { width:100%; min-width:180px; min-height:30px; background:#262a31; color:var(--text); border:1px solid var(--line); border-radius:6px; font:inherit; padding:4px; resize:vertical; }
+  select.v-Pass { border-color:var(--pass); color:var(--pass); }
+  select.v-Fail { border-color:var(--fail); color:var(--fail); }
+  select.v-Change { border-color:var(--change); color:var(--change); }
+  #saved { color:var(--muted); font-size:12px; }
+  .keys { color:var(--muted); font-size:12px; padding:4px 12px; }
+  @media (max-width:700px) { #stage { height:45vh; } th { top:0; position:static; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>MatchLike sign-off</h1>
+  <div class="group"><span class="lbl">Mode</span>
+    <button data-mode="1">1v1</button><button data-mode="2">2v2</button><button data-mode="3">3v3</button></div>
+  <div class="group"><span class="lbl">POV pass</span><span id="passbtns"></span></div>
+  <div class="group"><span class="lbl">Side</span>
+    <button data-side="att">Attackers</button><button data-side="def">Defenders</button></div>
+  <div class="group">
+    <button id="prev" title="Previous (P / Left)">&#9664; Prev</button>
+    <button id="play" title="Play / pause (Space)">Play</button>
+    <button id="restart" title="Restart (R)">Restart</button>
+    <button id="next" title="Next (N / Right)">Next &#9654;</button></div>
+  <div class="group"><span class="lbl">Speed</span>
+    <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option></select>
+    <label class="lbl"><input type="checkbox" id="auto" checked> auto-next</label></div>
+  <div class="group">
+    <button id="markDone" title="Mark this state done and skip to the next one (D)">Done, skip</button>
+    <label class="lbl" title="Prev, Next and auto-next jump over states marked Done"><input type="checkbox" id="skipDone" checked> skip done states</label></div>
+  <div class="group"><span id="saved">not saved yet</span></div>
+</header>
+<div id="stage">
+  <iframe id="vis" src="/vis/visualizer.html" title="3D viewer"></iframe>
+  <div id="hud"><div class="id" id="hudId">loading...</div><div class="desc" id="hudDesc"></div><div class="desc" id="hudPov"></div></div>
+</div>
+<div id="povbar"><span class="lbl">Camera</span><span id="carbtns"></span>
+  <input type="range" id="scrub" min="0" max="120" value="0" style="flex:1; min-width:160px">
+  <span id="frameLbl" class="lbl"></span></div>
+<div class="keys">Keys: Space play/pause, R restart, D mark done and skip, N or Right next, P or Left previous, 0 overview camera, 1-6 car camera, [ ] step one frame. Click a state ID to jump to it. Verdicts and comments save automatically.</div>
+<div id="tablewrap">
+  <div id="summary"></div>
+  <table>
+    <thead><tr><th>State</th><th>Description</th><th>POVs watched</th><th>Verdict</th><th>Comments</th><th>Done</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  let DATA = null, viewer = null;
+  const st = { mode: 1, side: 'att', pass: 0, item: 0, frame: 0, playing: false, timer: null, freeCam: null };
+  let rows = {};   // id -> {verdict, comment, povsSeen: []}
+  let saveTimer = null;
+
+  // ---------- storage ----------
+  function lsGet() { try { return JSON.parse(localStorage.getItem('matchlike_signoff') || 'null'); } catch (e) { return null; } }
+  function lsSet(v) { try { localStorage.setItem('matchlike_signoff', JSON.stringify(v)); } catch (e) {} }
+  function scheduleSave() {
+    lsSet(rows);
+    $('saved').textContent = 'saving...';
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(save, 700);
+  }
+  async function save() {
+    const states = DATA.states.map(s => ({ id: s.id, mode: s.mode, family: s.family, description: s.description }));
+    try {
+      const r = await fetch('/signoff', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ states, rows }) });
+      const j = await r.json();
+      $('saved').textContent = 'saved ' + j.saved.replace('T', ' ');
+    } catch (e) { $('saved').textContent = 'SAVE FAILED (kept in this browser)'; }
+  }
+
+  // ---------- playlist ----------
+  const ROLE_RANK = { carrier: 0, passer: 0, escort: 1, receiver: 2, '': 3 };
+  function sideCars(s, side) {
+    const want = side === 'att';
+    return s.cars.map((c, i) => ({ ...c, i })).filter(c => c.attacking === want)
+      .sort((a, b) => (ROLE_RANK[a.role] - ROLE_RANK[b.role]) || (a.ballDist - b.ballDist));
+  }
+  function modeStates() { return DATA.states.filter(s => s.mode === st.mode); }
+  // Playlist: the mode's state set once per POV pass; pass k watches the k-th car of the chosen side
+  function current() { const ms = modeStates(); return ms[Math.min(st.item, ms.length - 1)]; }
+  function povCarIndex(s) {
+    if (st.freeCam !== null) return st.freeCam;
+    const cars = sideCars(s, st.side);
+    return cars[Math.min(st.pass, cars.length - 1)].i;
+  }
+  function carLabel(s, i) {
+    if (i < 0) return 'overview';
+    const c = s.cars[i];
+    const team = c.team === 0 ? 'blue' : 'orange';
+    const n = s.cars.slice(0, i + 1).filter(x => x.team === c.team).length;
+    return `${team} #${n} (${c.attacking ? 'attacking' : 'defending'}${c.role ? ', ' + c.role : ''}, ${c.ballDist} uu from ball)`;
+  }
+  function povKey() { return (st.side === 'att' ? 'A' : 'D') + (st.pass + 1); }
+
+  // ---------- viewer control ----------
+  function attachViewer() {
+    const w = $('vis').contentWindow;
+    let v = null;
+    try { v = w.eval('typeof viewer === "object" ? viewer : null'); } catch (e) { v = null; }
+    if (!v || !v.renderer) { setTimeout(attachViewer, 200); return; }
+    const sl = v.socketListener;   // no live socket: this page feeds the frames
+    sl.connect = () => {}; sl.resetTimeout = () => {};
+    if (sl.ws) { sl.ws.onclose = null; sl.ws.onerror = null; sl.ws.onmessage = null; try { sl.ws.close(); } catch (e) {} }
+    sl.connected = true;
+    // keys still work after clicking into the 3D view; stops the viewer's own P handler
+    w.addEventListener('keydown', e => { e.stopPropagation(); onKey(e); }, true);
+    viewer = v;
+    load(true);
+  }
+  function push(s, f, interval) {
+    const fr = s.frames[f];
+    const msg = f === 0 ? Object.assign({ boost_pad_locations: s.boost_pad_locations }, fr) : fr;
+    viewer.socketListener.connected = true;
+    viewer.onStateReceived(msg, Date.now() / 1000, interval);
+  }
+  function show(f) {
+    const s = current();
+    st.frame = Math.max(0, Math.min(f, s.frames.length - 1));
+    push(s, st.frame, 1 / 30 / Number($('speed').value));
+    $('scrub').max = s.frames.length - 1; $('scrub').value = st.frame;
+    $('frameLbl').textContent = `${(st.frame / 30).toFixed(2)} s / ${((s.frames.length - 1) / 30).toFixed(1)} s`;
+  }
+  function load(autoplay) {
+    if (!viewer) return;
+    stop();
+    const s = current();
+    // two pushes of frame 0: no interpolation from the previous state
+    push(s, 0, 1 / 30); push(s, 0, 1 / 30);
+    const cam = povCarIndex(s);
+    viewer.renderer.spectateIdx = cam;
+    st.frame = 0; show(0);
+    $('hudId').textContent = `${s.id}  (${st.item + 1}/${modeStates().length}, POV pass ${st.pass + 1}/${st.mode}, ${st.side === 'att' ? 'attackers' : 'defenders'})`;
+    $('hudDesc').textContent = s.description;
+    $('hudPov').textContent = 'Camera: ' + carLabel(s, cam);
+    if (st.freeCam === null) markSeen(s.id, povKey());
+    renderCarButtons(); highlightRow();
+    if (autoplay) play();
+  }
+  function tick() {
+    const s = current();
+    if (st.frame >= s.frames.length - 1) {
+      stop();
+      if ($('auto').checked) setTimeout(() => { if (!st.playing) next(true); }, 900);
+      return;
+    }
+    show(st.frame + 1);
+  }
+  function play() { stop(); st.playing = true; $('play').textContent = 'Pause'; st.timer = setInterval(tick, 1000 / 30 / Number($('speed').value)); }
+  function stop() { st.playing = false; $('play').textContent = 'Play'; clearInterval(st.timer); st.timer = null; }
+  function isDone(s) { return !!(rows[s.id] && rows[s.id].done); }
+  // Walk the playlist (POV pass, then state) one way; jumps over done states when "skip done states" is on
+  function step(dir) {
+    const ms = modeStates(), n = ms.length;
+    let p = st.pass, i = st.item;
+    for (;;) {
+      i += dir;
+      if (i >= n) { if (p < st.mode - 1) { p++; i = 0; } else return false; }
+      if (i < 0) { if (p > 0) { p--; i = n - 1; } else return false; }
+      if (!($('skipDone').checked && isDone(ms[i]))) break;
+    }
+    const passChanged = p !== st.pass;
+    st.pass = p; st.item = i;
+    if (passChanged) renderPassButtons();
+    return true;
+  }
+  function endOfList() {
+    stop();
+    $('hudDesc').textContent = $('skipDone').checked
+      ? 'End of this mode\'s list: every remaining state is marked done. Untick "skip done states" to see them again.'
+      : 'End of this mode\'s list.';
+  }
+  function next(autoplay) { if (!step(1)) { endOfList(); return; } st.freeCam = null; load(autoplay); }
+  function prev() { if (!step(-1)) return; st.freeCam = null; load(true); }
+  function setDone(id, on) {
+    const r = rows[id] || (rows[id] = { verdict: '', comment: '', povsSeen: [] });
+    r.done = on;
+    const tr = document.querySelector(`tr[data-id="${id}"]`);
+    if (tr) { tr.querySelector('.done').checked = on; tr.classList.toggle('isdone', on); }
+    scheduleSave(); summary();
+  }
+
+  // ---------- UI ----------
+  function setMode(m) { st.mode = m; st.pass = 0; st.item = -1; st.freeCam = null; if (!step(1)) { st.pass = 0; st.item = 0; } renderModeButtons(); renderPassButtons(); renderTable(); load(true); }
+  function renderModeButtons() { document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', Number(b.dataset.mode) === st.mode)); document.querySelectorAll('[data-side]').forEach(b => b.classList.toggle('on', b.dataset.side === st.side)); }
+  function renderPassButtons() {
+    const box = $('passbtns'); box.innerHTML = '';
+    for (let p = 0; p < st.mode; p++) {
+      const b = document.createElement('button'); b.textContent = 'POV ' + (p + 1); b.classList.toggle('on', p === st.pass);
+      b.onclick = () => { st.pass = p; st.freeCam = null; renderPassButtons(); load(true); };
+      box.appendChild(b);
+    }
+  }
+  function renderCarButtons() {
+    const s = current(), box = $('carbtns'); box.innerHTML = '';
+    const cam = povCarIndex(s);
+    const ov = document.createElement('button'); ov.textContent = 'Overview'; ov.classList.toggle('on', cam === -1);
+    ov.onclick = () => setFreeCam(-1); box.appendChild(ov);
+    s.cars.forEach((c, i) => {
+      const b = document.createElement('button');
+      b.className = 'team' + c.team; b.classList.toggle('on', cam === i);
+      b.textContent = (i + 1) + ' ' + (c.team === 0 ? 'blue' : 'orange') + (c.role ? ' ' + c.role : '');
+      b.title = carLabel(s, i);
+      b.onclick = () => setFreeCam(i);
+      box.appendChild(b);
+    });
+  }
+  function setFreeCam(i) {
+    const s = current(); if (i >= s.cars.length) return;
+    st.freeCam = i; viewer.renderer.spectateIdx = i;
+    $('hudPov').textContent = 'Camera: ' + carLabel(s, i) + ' (free choice)';
+    renderCarButtons();
+  }
+  function markSeen(id, key) {
+    const r = rows[id] || (rows[id] = { verdict: '', comment: '', povsSeen: [] });
+    if (!r.povsSeen.includes(key)) { r.povsSeen.push(key); scheduleSave(); updateRow(id); }
+  }
+  function updateRow(id) {
+    const tr = document.querySelector(`tr[data-id="${id}"]`); if (!tr) return;
+    const s = DATA.states.find(x => x.id === id), r = rows[id] || { povsSeen: [] };
+    const chips = [];
+    for (const side of ['A', 'D']) for (let p = 1; p <= s.mode; p++) {
+      const k = side + p; if (side === 'D' && !r.povsSeen.includes(k)) continue;
+      chips.push(`<span class="chip ${r.povsSeen.includes(k) ? 'seen' : ''}">${k}</span>`);
+    }
+    tr.querySelector('.povs').innerHTML = chips.join('');
+    summary();
+  }
+  function renderTable() {
+    const tb = $('rows'); tb.innerHTML = '';
+    for (const s of modeStates()) {
+      const r = rows[s.id] || { verdict: '', comment: '', povsSeen: [] };
+      const tr = document.createElement('tr'); tr.dataset.id = s.id;
+      tr.innerHTML = `<td class="idcell"><button>${s.id}</button></td><td class="desc">${s.description}</td><td class="povs"></td>
+        <td><select><option value=""></option><option>Pass</option><option>Fail</option><option>Change</option></select></td>
+        <td><textarea placeholder="what to change, or why"></textarea></td>
+        <td><input type="checkbox" class="done" title="Done: skip this state from now on"></td>`;
+      const dn = tr.querySelector('.done'); dn.checked = !!r.done; tr.classList.toggle('isdone', !!r.done);
+      dn.onchange = () => setDone(s.id, dn.checked);
+      tr.querySelector('button').onclick = () => { st.item = modeStates().indexOf(s); st.freeCam = null; load(true); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+      const sel = tr.querySelector('select'); sel.value = r.verdict || ''; sel.className = 'v-' + sel.value;
+      sel.onchange = () => { (rows[s.id] = rows[s.id] || { verdict: '', comment: '', povsSeen: [] }).verdict = sel.value; sel.className = 'v-' + sel.value; scheduleSave(); summary(); };
+      const ta = tr.querySelector('textarea'); ta.value = r.comment || '';
+      ta.oninput = () => { (rows[s.id] = rows[s.id] || { verdict: '', comment: '', povsSeen: [] }).comment = ta.value; scheduleSave(); };
+      ta.onkeydown = e => e.stopPropagation(); sel.onkeydown = e => e.stopPropagation();
+      tb.appendChild(tr); updateRow(s.id);
+    }
+    highlightRow(); summary();
+  }
+  function highlightRow() { const s = current(); document.querySelectorAll('#rows tr').forEach(tr => tr.classList.toggle('current', tr.dataset.id === s.id)); }
+  function summary() {
+    const c = { Pass: 0, Fail: 0, Change: 0, '': 0 };
+    let fully = 0, done = 0;
+    for (const s of DATA.states) {
+      const r = rows[s.id] || {}; c[r.verdict || '']++; done += !!r.done;
+      const seen = r.povsSeen || []; let all = true; for (let p = 1; p <= s.mode; p++) all = all && seen.includes('A' + p); fully += all;
+    }
+    $('summary').textContent = `All modes: ${DATA.states.length} states. Pass ${c.Pass}, Fail ${c.Fail}, Change ${c.Change}, not reviewed ${c['']}. Watched from every attacking POV: ${fully}/${DATA.states.length}. Done: ${done}/${DATA.states.length}. Showing ${st.mode}v${st.mode}.`;
+  }
+
+  // ---------- wiring ----------
+  document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(Number(b.dataset.mode)));
+  document.querySelectorAll('[data-side]').forEach(b => b.onclick = () => { st.side = b.dataset.side; st.freeCam = null; renderModeButtons(); load(true); });
+  $('play').onclick = () => st.playing ? stop() : (st.frame >= current().frames.length - 1 ? load(true) : play());
+  $('restart').onclick = () => load(true);
+  $('markDone').onclick = () => { setDone(current().id, true); next(true); };
+  $('next').onclick = () => next(true);
+  $('prev').onclick = () => prev();
+  $('speed').onchange = () => { if (st.playing) play(); };
+  $('scrub').oninput = () => { stop(); show(Number($('scrub').value)); };
+  document.addEventListener('keydown', onKey);
+  function onKey(e) {
+    if (!DATA || !viewer) return;
+    const k = e.key;
+    if (k === ' ') { e.preventDefault(); $('play').click(); }
+    else if (k === 'r' || k === 'R') load(true);
+    else if (k === 'd' || k === 'D') $('markDone').click();
+    else if (k === 'n' || k === 'N' || k === 'ArrowRight') next(true);
+    else if (k === 'p' || k === 'P' || k === 'ArrowLeft') prev();
+    else if (k === '0') setFreeCam(-1);
+    else if (k >= '1' && k <= '6') setFreeCam(Number(k) - 1);
+    else if (k === '[') { stop(); show(st.frame - 1); }
+    else if (k === ']') { stop(); show(st.frame + 1); }
+  }
+
+  (async () => {
+    DATA = await (await fetch('/review_data.json')).json();
+    let server = {};
+    try { server = await (await fetch('/signoff')).json(); } catch (e) {}
+    rows = (server && server.rows) || lsGet() || {};
+    if (server && server.saved) $('saved').textContent = 'saved ' + server.saved.replace('T', ' ');
+    renderModeButtons(); renderPassButtons(); renderTable();
+    // expose for scripted checks
+    window.REVIEW = { st, rows: () => rows, data: () => DATA, viewer: () => viewer, setMode, next, prev, setFreeCam };
+    attachViewer();
+  })();
+})();
+</script>
+</body>
+</html>

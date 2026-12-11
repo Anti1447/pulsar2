@@ -14,6 +14,17 @@ namespace RLGC {
 		float totalWeight;
 
 	public:
+		// 2026-12-07 per-slice telemetry (measurement only): the child chosen at the last reset, and optional display names.
+		// One CombinedState per arena, so lastChoice is that arena's current episode. Read by StepCallback ("Slice <name>/...").
+		int lastChoice = -1;
+		std::vector<std::string> names;
+		CombinedState* WithNames(std::vector<std::string> n) { names = std::move(n); return this; }
+		std::string ChoiceName(int i) const {
+			if (i >= 0 && i < (int)names.size() && !names[i].empty()) return names[i];
+			return "Slice" + std::to_string(i);
+		}
+		int NumChoices() const { return (int)setters.size(); }
+
 		CombinedState(const std::vector<std::pair<StateSetter*, float>>& setters) {
 
 			RG_ASSERT(!setters.empty());
@@ -36,6 +47,7 @@ namespace RLGC {
 
 			for (int i = 0; i < setters.size(); i++) {
 				if (f <= cumulativeWeights[i]) {
+					lastChoice = i;
 					setters[i]->ResetArena(arena);
 					return;
 				}
