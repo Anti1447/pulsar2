@@ -52,7 +52,27 @@ namespace RLGC {
 //     is re-derived to 2 (65 x 2 = 130, about one goal). Do not use 40.
 // ============================================================================
 class UnifiedAirDribbleReward : public Reward {
+public:
+    // WHEEL-SIDE TOUCHES (2026-12-08, user-directed for Pulsar3; docs/reward_scenarios/UnifiedAirDribble_2026-12-08.md section 7).
+    // A wheel-side touch is one where the ball sits on the car's wheel side: (ball - car) . car.up <= -ROOF_CONTACT_MIN (the flip-reset
+    // pose). Default 0 = audit fix 2 unchanged (wheel touches neither open nor count). When > 0:
+    //   wheelOpenMul : a wheel touch may OPEN a run and pays wheelOpenMul x a normal paid touch at once (a roof opening still pays 0).
+    //   wheelTouchMul: a wheel touch inside an open run counts as a touch and pays wheelTouchMul x a normal touch.
+    // The extra pay counts toward the per-run cap (SEQ_REWARD_CAP). This partly pays flip-reset touches (user accepted that).
+    struct Config {
+        float wheelOpenMul = 0.0f;
+        float wheelTouchMul = 0.0f;
+        // REAL FLIP RESETS (2026-12-10, user-directed). > 1: when the engine hands the car a flip it did not have (it had jumped or flipped,
+        // and HasFlipReset() turns true at the ball), the wheel-side touches paid within RESET_WINDOW_SECS before or after that are paid
+        // again up to resetMul x. With >= 3 wheels on the ball the engine reports isOnGround, which used to end the run; with resetMul > 1
+        // a wheels-on-ball contact in open air keeps it alive. Default 1 = off, behaviour unchanged.
+        float resetMul = 1.0f;
+    };
+    UnifiedAirDribbleReward() {}
+    explicit UnifiedAirDribbleReward(Config c) : cfg(c) {}
+
 private:
+    Config cfg;
     // Unified per-sequence state
     struct SequenceState {
         float accumReward = 0.0f;
@@ -273,6 +293,39 @@ private:
         float d = toBall.Length();
         if (d < 1e-3f) return false;
         return player.rotMat.up.Dot(toBall * (1.0f / d)) >= ROOF_CONTACT_MIN;
+    }
+
+    // wheels resting on the ball in open air (isOnGround there means the ball, not the floor, a wall or the ceiling)
+    static constexpr float ON_BALL_DIST = 220.0f, SURFACE_MARGIN = 250.0f, RESET_WINDOW_SECS = 0.2f;
+    bool OnBall(const Player& player, const GameState& state) const {
+        return player.isOnGround && (state.ball.pos - player.pos).Length() < ON_BALL_DIST && WheelContact(player, state)
+            && player.pos.z > SURFACE_MARGIN && player.pos.z < 2044.0f - SURFACE_MARGIN
+            && fabsf(player.pos.x) < 4096.0f - SURFACE_MARGIN && fabsf(player.pos.y) < 5120.0f - SURFACE_MARGIN;
+    }
+public:
+    // Telemetry (2026-12-10, user-requested): real resets seen, how many of them paid the double, and the extra raw pay. By team size
+    // (index 0 = 1v1). Process-wide; the trainer's step callback takes and zeros them. Only counted while resetMul > 1.
+    struct ResetCounts { std::atomic<uint64_t> resets{ 0 }, paid{ 0 }, extraMilli{ 0 }; };
+    static ResetCounts& Counts(size_t teamSize) {
+        static ResetCounts counts[3];
+        return counts[teamSize < 1 ? 0 : teamSize > 3 ? 2 : teamSize - 1];
+    }
+private:
+    struct ResetState {
+        bool counted = true;                   // this reset already counted as paid
+        bool hadFlip = true;                   // HasFlipReset() on the last airborne step (true until we have seen the car without one)
+        float sinceReset = 1e9f;               // time since the last real reset
+        float amount = 0.0f, age = 0.0f;       // wheel pay waiting for a reset, and its age
+    };
+    std::unordered_map<uint32_t, ResetState> resetStates;
+    float wheelPayThisStep = 0.0f;
+
+    // True when the ball is on the car's wheel side (the flip-reset pose). Used only when Config enables wheel touches.
+    bool WheelContact(const Player& player, const GameState& state) const {
+        Vec toBall = state.ball.pos - player.pos;
+        float d = toBall.Length();
+        if (d < 1e-3f) return false;
+        return player.rotMat.up.Dot(toBall * (1.0f / d)) <= -ROOF_CONTACT_MIN;
     }
 
     float ComputeOutcomeScore(const Player& player, const GameState& state, const SequenceState& seq) const {
@@ -546,6 +599,7 @@ public:
 
     virtual void Reset(const GameState& initialState) override {
         sequenceStates.clear();
+        resetStates.clear();
         offensiveAttempts = 0;
         offensiveCompletions = 0;
         _prevBallPos      = {};
@@ -556,6 +610,52 @@ public:
     }
 
     virtual float GetReward(const Player& player, const GameState& state, bool isFinal) override {
+        wheelPayThisStep = 0.0f;
+        float reward = TouchReward(player, state, isFinal);
+        if (cfg.resetMul <= 1.0f)
+            return reward;
+        ResetState& rs = resetStates[player.carId];
+        rs.sinceReset += state.deltaTime;
+        rs.age += state.deltaTime;
+        if (rs.age > RESET_WINDOW_SECS)
+            rs.amount = 0.0f;
+
+        float extra = 0.0f;
+        if (!player.isOnGround) {
+            const bool hasNow = player.HasFlipReset();
+            if (!rs.hadFlip && (hasNow || player.tickResetEdges > 0) && (state.ball.pos - player.pos).Length() < ON_BALL_DIST + 50.0f) {
+                rs.sinceReset = 0.0f;
+                rs.counted = false;
+                Counts(state.players.size() / 2).resets++;
+                extra += rs.amount * (cfg.resetMul - 1.0f);
+                rs.amount = 0.0f;
+            }
+            rs.hadFlip = hasNow;
+        } else if (!OnBall(player, state)) {
+            rs.hadFlip = true;                 // landed: leaving the surface without jumping is not a reset
+        }
+        if (wheelPayThisStep > 0.0f) {
+            if (rs.sinceReset <= RESET_WINDOW_SECS) {
+                extra += wheelPayThisStep * (cfg.resetMul - 1.0f);
+            } else {
+                rs.amount += wheelPayThisStep;
+                rs.age = 0.0f;
+            }
+        }
+        if (extra > 0.0f) {
+            ResetCounts& c = Counts(state.players.size() / 2);
+            if (!rs.counted) { c.paid++; rs.counted = true; }
+            c.extraMilli += (uint64_t)(extra * 1000.0f);
+            auto seqIt = sequenceStates.find(player.carId);
+            if (seqIt != sequenceStates.end()) {
+                seqIt->second.accumReward += extra;
+                if (seqIt->second.accumReward >= 65.0f - 1e-3f) seqIt->second.exhausted = true;
+            }
+        }
+        return reward + extra;
+    }
+
+    float TouchReward(const Player& player, const GameState& state, bool isFinal) {
         uint32_t id = player.carId;
         float dt = (state.deltaTime > 0.0f) ? state.deltaTime : 0.016f;
 
@@ -642,10 +742,13 @@ public:
         // any non-wall-jump setup) as an additional path alongside pre-flip,
         // using the same IDEAL_UNDERSIDE_Z bar the reward used before Rev 4.0.
         // ====================================================================
+        bool openedByWheel = false;
         if (!hasActiveSequence && player.ballTouchedStep && state.prev
-            && !player.isOnGround && state.ball.pos.z >= minBallHeight) {
+            && (!player.isOnGround || (cfg.resetMul > 1.0f && OnBall(player, state))) && state.ball.pos.z >= minBallHeight) {
             bool entryAngleOk = (carBallDist > 0.1f) && ((carFromBall.z / carBallDist) < -IDEAL_UNDERSIDE_Z);
-            if (entryAngleOk && RoofContact(player, state)) {
+            bool roofOpen  = entryAngleOk && RoofContact(player, state);
+            bool wheelOpen = !roofOpen && entryAngleOk && cfg.wheelOpenMul > 0.0f && WheelContact(player, state);
+            if (roofOpen || wheelOpen) {
                 sequenceStates[id] = SequenceState();
                 SequenceState& newSeq = sequenceStates[id];
                 newSeq.startHeight            = state.ball.pos.z;
@@ -653,8 +756,12 @@ public:
                 newSeq.playerPosAtStart       = player.pos;
                 newSeq.initialBallVelocity    = state.ball.vel.Length();
                 newSeq.distanceToOpponentGoal = GetDistanceToOpponentGoal(player, state);
-                newSeq.touchesSeen            = 1;
-                return 0.0f;   // the opening touch pays nothing (fix 1)
+                if (roofOpen) {
+                    newSeq.touchesSeen = 1;
+                    return 0.0f;   // a roof opening touch pays nothing (fix 1)
+                }
+                // Wheel opening (Config): falls through to the normal touch scoring below, which counts it (touchesSeen -> 1) and pays it x wheelOpenMul.
+                openedByWheel = true;
             }
         }
 
@@ -686,7 +793,8 @@ public:
         bool angleOk = (carBallDist > 0.1f) && ((carFromBall.z / carBallDist) < -HARD_FAIL_UNDERSIDE_Z);
         bool disconnected = carBallDist > MAX_CONTROL_DIST;
 
-        if (player.isOnGround || state.ball.pos.z < minBallHeight || !angleOk || disconnected) {
+        const bool landed = player.isOnGround && !(cfg.resetMul > 1.0f && OnBall(player, state));
+        if (landed || state.ball.pos.z < minBallHeight || !angleOk || disconnected) {
             float released = ResolveSequence(player, state, seq, /*wasCapBypass=*/false);
             sequenceStates.erase(id);
             return (released > EPS_REWARD_SKIP) ? released : 0.0f;
@@ -696,9 +804,14 @@ public:
             return 0.0f;
         }
         // A touch off the roof side (wheels / underside bump) does not count (fix 2); the sequence itself stays open.
-        if (!RoofContact(player, state)) {
+        // Config: a wheel-side touch counts and pays x wheelTouchMul inside a run, x wheelOpenMul when it opened the run.
+        bool roofTouch = RoofContact(player, state);
+        bool wheelTouch = !roofTouch && WheelContact(player, state)
+            && (openedByWheel ? cfg.wheelOpenMul > 0.0f : cfg.wheelTouchMul > 0.0f);
+        if (!roofTouch && !wheelTouch) {
             return 0.0f;
         }
+        const float wheelMul = !wheelTouch ? 1.0f : (openedByWheel ? cfg.wheelOpenMul : cfg.wheelTouchMul);
         seq.touchesSeen++;
 
         // Underside contact quality: 0 at the new wide edge, 1 at/beyond the old 70° "ideal" line
@@ -745,6 +858,15 @@ public:
                 reward *= behindMul;
                 // Horizontal speed cap: penalize ball horiz speed > 2300 uu/s (car can't keep up)
                 reward *= GetHorizVelPenaltyMul(player, state);
+                // Wheel-side touch (Config): pay x wheelMul; the extra also counts toward the per-run cap.
+                if (wheelMul != 1.0f) {
+                    float extra = reward * (wheelMul - 1.0f);
+                    reward += extra;
+                    seq.accumReward += extra;
+                    if (seq.accumReward >= 65.0f - 1e-3f) seq.exhausted = true;   // SEQ_REWARD_CAP in EvaluateOffensive
+                }
+                if (wheelTouch)
+                    wheelPayThisStep = reward;   // doubled on a real reset (see GetReward)
             }
         }
 
