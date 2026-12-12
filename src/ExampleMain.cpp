@@ -276,7 +276,7 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 		// 'stay goalside of the ball' penalty only constrains good rotations (it taxed ~1.2% of reward, always against moving upfield). The class stays in
 		// Rewards/OffsidePenalty.h (Lab packs and tests use it). Revert: restore the next line, rebuild, restart.
 		// { new OffsidePenalty(), 0.15f * stepScale }, /* 2026-11-27 user-directed: 0.1 -> 0.15 (0.075 per step at 30 Hz) */
-		{ new OffsidePenalty(), 0.04f * stepScale }, /* 2026-12-09 user-directed: 0.02 -> 0.03 -> 0.04 (2x the 0.02 level; revert: 0.02f); 2026-12-08 RE-ADDED (user-directed, "add in offside penalty at 0.02 weight"): 0.02 x stepScale (0.01 per step at 30 Hz), about 1/7 of the old 0.15. Revert: comment this line out again. */
+		{ new OffsidePenalty(), 0.06f * stepScale }, /* 2026-12-12 user-directed: 0.04 -> 0.06 (+50%; revert: 0.04f; trainer paused at 56.940B, not restarted). 2026-12-09 user-directed: 0.02 -> 0.03 -> 0.04 (2x the 0.02 level; revert: 0.02f); 2026-12-08 RE-ADDED (user-directed, "add in offside penalty at 0.02 weight"): 0.02 x stepScale (0.01 per step at 30 Hz), about 1/7 of the old 0.15. Revert: comment this line out again. */
 		{ new TooFarFromTheBallPenalty(3000.f, 4000.f, 5000.f, 500.f), 0.2f * stepScale },
 		// TeammateSpacingPenalty removed 2026-11-29 (user-directed: suspected of keeping defenders from joining a save), RE-ADDED 2026-12-01 (user-directed) with the same
 		// values: (1000, 1500) at 3 x stepScale, a bare per-player penalty in 2v2 / 3v3. Revert: delete the line.
