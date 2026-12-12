@@ -1,8 +1,10 @@
 // Offline bump statistics for one checkpoint playing itself at the trainer's 30 Hz (argmax, kickoff starts, gauntlet match rules). Same
 // numbers as the trainer's bump telemetry (Player Nv N/Enemy Bumps per Min, Bump Mean Reward, Bump Mean Impulse, Bump Paid Share,
 // Bump Airborne Low Share) so a checkpoint from BEFORE the bump reward can be compared with one trained under it. CPU only.
-// usage: bump_stats <ckpt dir> <team size> [games=200] [seed]
+// usage: bump_stats <ckpt dir> <team size> [games=200] [seed] [opponent=self|galactus|chronos]
+// Counts only OUR cars (the checkpoint's side; sides alternate by arena parity), so a run against a bot reads our behaviour, not theirs.
 #include "GGLBotOpponent.h"
+#include "DecimatedOpponent.h"
 #include "MatchLoop.h"
 
 #include <RLGymCPP/ActionParsers/DefaultAction.h>
@@ -27,6 +29,7 @@ int main(int argc, char** argv) {
 	s_team = std::atoi(argv[2]);
 	const int games = argc > 3 ? std::atoi(argv[3]) : 200;
 	const unsigned seedv = argc > 4 ? (unsigned)std::atoi(argv[4]) : 99u;
+	const std::string oppName = argc > 5 ? argv[5] : "self";
 	torch::set_num_threads(2);
 	RocketSim::Init("build/collision_meshes");
 
@@ -53,6 +56,13 @@ int main(int argc, char** argv) {
 		A.pulsarObs.push_back(std::make_unique<AdvancedObsPadded>(3, true, 8));
 		B.pulsarObs.push_back(std::make_unique<AdvancedObsPadded>(3, true, 8));
 	}
+	std::unique_ptr<DecimatedOpponent> decBot;
+	if (oppName != "self") {
+		auto inner = std::make_shared<GGLBotOpponent>(oppName == "galactus" ? GGLBotKind::GALACTUS_V2 : GGLBotKind::CHRONOS_V2, "rlbot-run/" + oppName + "_v2", cpu);
+		inner->temperature = 0.f;
+		decBot = std::make_unique<DecimatedOpponent>(inner, 4, 0, 8, 4);
+		decBot->temperature = 0.f;
+	}
 
 	std::vector<BumpImpulseReward> mem(games);
 	std::vector<int> steps(games, 0);
@@ -72,6 +82,7 @@ int main(int argc, char** argv) {
 			mem[a].PreStep(gs);
 			dt = gs.deltaTime;
 			for (const Player& p : gs.players) {
+				if ((int)p.team != a % 2) continue;   // our cars only (A is blue in even arenas, orange in odd)
 				playerSteps++;
 				demos += p.eventState.demo;
 				touches += p.ballTouchedStep;
@@ -83,10 +94,10 @@ int main(int argc, char** argv) {
 		}
 	};
 	ScopedRandSeed seed(seedv);
-	MatchResult r = PlayMatch(env, A, B, games, mc);
+	MatchResult r = decBot ? PlayMatch(env, A, *decBot, games, mc) : PlayMatch(env, A, B, games, mc);
 	const double perMin = 60.0 / dt;
-	std::printf("%s | %dv%d games=%d player-steps=%.0f | enemy bumps/player-min %.3f  demos/player-min %.4f  | per bump: mean reward %.3f  mean impulse %.0f  paid share %.3f  airborne-low share %.3f | touch ratio %.4f | bumps=%.0f\n",
-		ck.c_str(), s_team, s_team, r.games, playerSteps, bumps / playerSteps * perMin, demos / playerSteps * perMin,
+	std::printf("%s vs %s | %dv%d games=%d player-steps=%.0f | enemy bumps/player-min %.3f  demos/player-min %.4f  | per bump: mean reward %.3f  mean impulse %.0f  paid share %.3f  airborne-low share %.3f | touch ratio %.4f | bumps=%.0f\n",
+		ck.c_str(), oppName.c_str(), s_team, s_team, r.games, playerSteps, bumps / playerSteps * perMin, demos / playerSteps * perMin,
 		bumps ? sumPays / bumps : 0.0, bumps ? sumImpulse / bumps : 0.0, bumps ? paid / bumps : 0.0, bumps ? airLow / bumps : 0.0, touches / playerSteps, bumps);
 	return 0;
 }
