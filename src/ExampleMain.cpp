@@ -72,6 +72,7 @@
 #include <RLGymCPP/StateSetters/BallNearCarState.h>
 #include <RLGymCPP/StateSetters/AirDrillState.h>
 #include <RLGymCPP/StateSetters/AirPlayState.h>
+#include <RLGymCPP/StateSetters/BankState.h>
 #include <RLGymCPP/StateSetters/WallSetupState.h>
 #include <RLGymCPP/StateSetters/NearGoalState.h>
 #include <RLGymCPP/StateSetters/CombinedState.h>
@@ -884,6 +885,13 @@ static EnvCreateResult MakeEnv(int playersPerTeam, bool practiceArena, int orang
 		{ 0.15f, 0.20f, 0.15f, 0.10f, 0.10f, 0.05f, 0.10f, 0.075f, 0.075f },  // 2v2
 		{ 0.10f, 0.20f, 0.20f, 0.10f, 0.05f, 0.05f, 0.10f, 0.10f, 0.10f },    // 3v3
 	};
+	// 2026-12-12 DRILL BANK (docs/DRILL_BANK_CYCLE.md): a static, hand-swapped bank of fuzzed states mined from goals the bot conceded, taken from
+	// Random. OFF (0): kDrillBankShare is 0, so this slice has weight 0 and the mix is bit-for-bit what it was. To switch on, put a bank file at
+	// drill_bank/bank_<N>v<N>.txt (next to the working directory of the trainer) and set kDrillBankShare (user decision, pre-registration first).
+	// With the file missing or emptied every drill-bank reset falls back to RandomState, i.e. exactly the donor slice. Revert: 0.f.
+	constexpr float kDrillBankShare = 0.f;
+	const std::string drillBankPath = "drill_bank/bank_" + std::to_string(playersPerTeam) + "v" + std::to_string(playersPerTeam) + ".txt";
+	const float bankShare = (g_Pulsar3 && kDrillBankShare > 0.f && (orangePlayers == playersPerTeam) && std::filesystem::exists(drillBankPath)) ? kDrillBankShare : 0.f;
 	const int mlMode = RS_CLAMP(playersPerTeam, 1, 3) - 1;
 	auto mlW = [&](int f) { return matchLikeShare * kMatchLikeMix[mlMode][f]; };
 	result.stateSetter = new CombinedState({
@@ -914,7 +922,7 @@ static EnvCreateResult MakeEnv(int playersPerTeam, bool practiceArena, int orang
 		{ new KickoffState(), kickoffShare },
 		// Sole source of chaotic/defensive/air-recovery states (bounds widened to corners/goal lines)
 		// 2026-11-13 (user-directed): DemoLaneState removed from the mix (header/test kept); its 0.10 went to RandomState 0.10 -> 0.20. BallNearCar stays 0.20.
-		{ new ZeroBoostState(new RandomState(true, true, false), zeroBoostChance, oneSidedBoostChance), otherShare + randomExtra - matchLikeShare },
+		{ new ZeroBoostState(new RandomState(true, true, false), zeroBoostChance, oneSidedBoostChance), otherShare + randomExtra - matchLikeShare - bankShare },
 		// 2026-11-28: wall carry / wall pop / under-the-ball starts (weight 0 unless g_Pulsar3FlipChain)
 		{ new WallSetupState(), wallShare },
 		// 2026-12-07 match-like starts, one slice per family (weights above; 0 outside Pulsar3 and in uneven arenas)
@@ -929,10 +937,12 @@ static EnvCreateResult MakeEnv(int playersPerTeam, bool practiceArena, int orang
 		{ new MatchLikeState(MatchLikeState::F8B_PASS_MAKE), mlW(MatchLikeState::F8B_PASS_MAKE) },
 		// 2026-12-10: flip-reset-ready only (AirPlayState with resetFrac 1, no wall mode); weight 0 unless g_Pulsar3FlipChain
 		{ new AirPlayState(900, 1.f, 1500, 3000, 0.f), resetReadyShare },
+		// 2026-12-12 drill bank (weight 0 unless kDrillBankShare > 0 and the bank file exists)
+		{ new BankState(drillBankPath, new RandomState(true, true, false)), bankShare },
 	});
 	// 2026-12-07 per-slice telemetry: names for the "Slice <name>/..." panels (order must match the list above).
 	((CombinedState*)result.stateSetter)->WithNames({ "BallNearCar", "AirDrill", "AirPlay", "Kickoff", "Random", "WallSetup",
-		"MatchLike F1", "MatchLike F2", "MatchLike F3", "MatchLike F4", "MatchLike F5", "MatchLike F6", "MatchLike F7", "MatchLike F8a", "MatchLike F8b", "FlipResetReady" });
+		"MatchLike F1", "MatchLike F2", "MatchLike F3", "MatchLike F4", "MatchLike F5", "MatchLike F6", "MatchLike F7", "MatchLike F8a", "MatchLike F8b", "FlipResetReady", "DrillBank" });
 	result.terminalConditions = terminalConditions;
 
 	result.arena = arena;
