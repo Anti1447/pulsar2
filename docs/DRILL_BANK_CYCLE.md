@@ -76,9 +76,11 @@ Per-bot cells, 3v3, Nexto, Ripple, Pulsar2, goals per minute (reads nan).
 **Revert path.** Delete or empty `drill_bank/bank_*.txt` (hot-reloaded within 30 s, every reset falls back to RandomState, the donor) or set
 `kDrillBankShare` to 0 and rebuild. No state survives a revert.
 
-**Before switch-on, still to do.** A `bank_read.py` that computes D, the cell table, guards 1-5 and the slice panel (criteria above, pre-dated), tested on the pre-window
-rows; the user's sign-off on share, targeted/control bots and start step; a start-step record in `docs/REWARD_CHANGE_LOG.md`-style line here. Confidence that this
-reaches HIT: about 40% (a guess).
+**Status line (2026-12-12, not an amendment of the criteria).** `tools/bank_read.py S_B [END_B]` is written and implements the criteria above. Dry run on the
+pre-drill data (S = 56.7B, no drill): D = -0.28 (binomial SE 0.96), all guards 1-5 ok, guard 6 correctly VOID (no DrillBank panel yet). Guard 6 reads the
+`Slice DrillBank/<mode> Goals per Min` panel, which counts goals by BOTH sides, so it only proves the slice is live; whether that panel key appears is
+unverified until the first live run. Still to do before switch-on: the user's go, the bump +1B read settled, a rebuild and a trainer stop/start the user
+confirms. Confidence that cycle 0 reaches HIT: about 40% (a guess).
 
 ## Not built
 Pulsar2/3v3 recording, x-mirroring (left-right), a read script, the cycle driver script.
