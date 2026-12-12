@@ -1406,8 +1406,20 @@ static void ConfigurePulsar3(LearnerConfig& cfg) {
 	// left out) at 4% each. trainAgainstOldChance 0.30 -> 0.20 / 0.76, so old versions go from 24% to 20% of iterations and self-play stays at 56%.
 	// Revert: delete these two lines (serveFrac back to 0.20, old chance to 0.30).
 	if (const char* sm = std::getenv("GGL_SMOKE"); !(sm && sm[0] && std::string(sm) != "0"))
-		cfg.externalOpponent.serveFrac = 0.28f; // 2026-12-06: 0.24 -> 0.28 with Megabyte (seven serving bots at 4% each; revert 0.24f)
-	cfg.trainAgainstOldChance = 0.16f / 0.72f; // 2026-12-06: old versions 20% -> 16% of iterations (revert 0.20f / 0.76f), self-play stays 56%
+		cfg.externalOpponent.serveFrac = 0.15f; // 2026-12-12 (user): 0.28 -> 0.15, see the opponent-mix block below (revert 0.28f; 0.24f before Megabyte)
+	cfg.trainAgainstOldChance = 0.22f / 0.85f; // 2026-12-12 (user): old versions 16% -> 22% of iterations (revert 0.16f / 0.72f)
+	// OPPONENT MIX (user-directed 2026-12-12, docs/OPPONENT_MIX_PROPOSAL_2026-12-11.md, test tests/test_opponent_mix.cpp): lean on self-play and past versions.
+	// Fury and Megabyte stop serving training (still loaded, still in every gauntlet, so they become held-out probes). Ripple keeps serving, in 3v3 ONLY
+	// (RETIRED_SERVES.json "Ripple":[1,2]). Nexto stays loaded but its pick weight is 0: it is retired in every mode, so its pick used to be a dead 4% of iterations
+	// (plain self-play); at weight 0 the 15% means 15%. Serving: GalactusV2, ChronosV2, Pulsar2, Ripple at 3.75% of iterations each (Ripple's only hit 3v3 arenas).
+	// Per mode: external 11.25% (1v1, 2v2) / 15% (3v3), old versions 22%, the rest self-play. Revert: Fury and Megabyte trainServe back on, Nexto weight 1,
+	// serveFrac 0.28f, trainAgainstOldChance 0.16f / 0.72f, remove "Ripple" from RETIRED_SERVES.json, rebuild, stop/start.
+	for (auto& b : cfg.externalOpponent.bots) {
+		if (b.kind == ExternalBotKind::FURY || b.kind == ExternalBotKind::MEGABYTE)
+			b.trainServe = false;
+		if (b.kind == ExternalBotKind::NEXTO)
+			b.serveWeight = 0.f;
+	}
 	// Batch halved (user-directed 2026-11-23, at ~315M steps): 400k -> 200k steps per iteration (8 minibatches of 25k per epoch). Updates per step double, and each arena's
 	// slice is ~195 steps (~6.5 s) so more trajectories end in a critic bootstrap. Iteration-denominated cadences are scaled to keep their STEP spacing: the gauntlet runs
 	// every 100 iterations (still every 20M steps). Not applied under GGL_SMOKE, which sets its own tiny batch.

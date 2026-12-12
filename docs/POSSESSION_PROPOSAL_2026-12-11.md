@@ -49,3 +49,11 @@ The recorder's baseline came from one checkpoint (54.35B) and carries about +-3 
 ## Not chosen now
 * TouchAccel 10 -> 20: pays after contact, not the contest itself (share 2.5%).
 * New "contested touch" reward: new code, own scenario test and harness. Only if the weight step shows the direction is right but too small.
+
+## READ RESULT (2026-12-11 23:50, weight 8 from 54.554B, read at 55.20B, +0.65B; checkpoint 55200391240)
+Pre-registered success needed 2 of 3. Result: **1 of 3 - NOT MET.**
+1. In-trainer 1v1 ball touch ratio >= 0.0235: **FAIL** - 0.0214 over all 133 rows on weight 8, 0.0210 over the last 33 (baseline 0.0214). 2v2 0.0092 (0.0094), 3v3 0.0052 (0.0051): flat.
+2. Offline recorder, 512 games 1v1 vs Galactus (checkpoint 55.20B vs baseline 54.35B at weight 4): **FAIL** - nearer to the ball than the opponent 33.0% (baseline 32.9%, need >= 36%); contact steps per car-minute 19.7 (baseline 25, need >= 32). Share 41.9%. Chronos 1v1: nearer 37.7% (baseline 35.9%), contact steps 40.2, share 38.8%.
+3. 1v1 NOT RETIRED random-start average >= 49.0: **PASS** - six checks 51.3, 52.3, 48.1, 48.9, 52.2, 49.8, mean 50.4.
+Farm watch: clean the whole way. Proximity share 6.8-7.2% (alarm 12), mean reward/step within +-0.002 (alarm 0.02), parked-far 0.48% / 0.36% (baseline 0.46 / 0.33, alarm 1.0), hover 0.13% / 0.09% (baseline 0.17 / 0.15, alarm 0.35). Guards: no floor breached; boost held 32.0 (>= 30); wavedashes 4.7 (>= 4.3).
+Reading: the lever is safe but inert on possession. Weight 4 -> 8 changed neither the touch rate nor how often we reach the ball first. Revert trigger was NOT hit (no floor breach, no farm alarm), so reverting is a choice, not a rule. Caveat: the recorder baseline used a different checkpoint, and the weight-8 run lost ~5 h to a WSL outage (steps are what count, 0.65B).
