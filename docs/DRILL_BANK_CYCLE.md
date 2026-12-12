@@ -22,14 +22,63 @@ Galactus and Chronos, 1v1 (400 games each) and 2v2 (300 each): 2,471 recorded st
 states (held-out 286 / 211). 3 s and 4 s only: at 2 s before the goal 80-88% (1v1) of replays concede again even unfuzzed, there is nothing to learn.
 Files: `research/data/drill_bank_20261212/` (untracked). Not recorded yet: Pulsar2 3v3, any 3v3.
 
-## Before it is switched on (pre-registration to fill in with the user)
-- Share (proposal 3-5% of arenas per mode), which modes, which bank, and which bots are CONTROLS (never drilled against and not in the bank).
-- Success, judged only on natural-start gauntlet games: targeted bots' kickoff + random-start share change minus the controls' change over the 1B
-  window (about 20 kickoff + 10 random checks of 96 games per bot and mode: SE about 1.1 / 1.6 points). Hit = at least +2 points net. Held-out states:
-  replay concede rate on `held_*.txt` should fall too (not memorisation).
-- Guards: NOT RETIRED floors, ball touch >= 90% of base, no change to terminal conditions or episode length, Rating watch.
-- Revert: delete/empty the bank file or set `kDrillBankShare` to 0 and rebuild; no restart-only state.
-- Confidence about 40% per cycle (guess).
+## PRE-REGISTRATION, cycle 0 (written 2026-12-12 BEFORE any data from the drill). SIGNED by the user 2026-12-12 as written (share 4%, targeted Galactus/Chronos, controls Fury/Megabyte/Dice, thresholds below). FROZEN: any change needs a dated amendment line here, never an edit. Switch-on still needs the user's separate go.
+
+**Question.** Does applying a static, fuzzed bank of states mined from goals Galactus and Chronos scored against v1.0.37 make the bot better against
+those bots on natural starts, compared with bots it was not drilled against?
+
+**Setup (proposal, user to confirm or change).**
+- Bank: `research/data/drill_bank_20261212/bank_1v1.txt` (282 states) and `bank_2v2.txt` (207), build half only, contested, 3-4 s before the goal,
+  fuzz scale 1, 50% mirror. Copied to `drill_bank/` in the trainer's working directory. 3v3 has no bank, so the slice stays at weight 0 there.
+- Share: `kDrillBankShare = 0.04` of resets in 1v1 and 2v2 arenas, taken from `RandomState` (1v1 Random 0.1375 -> 0.0975; 2v2 likewise; both stay far above 0).
+  4% of 1B steps is about 40M steps in drill states.
+- Window: 1B steps from the switch-on step S (about 5.5 hours at the current rate). Pre-window: the 1B steps before S (gauntlet rows, no new data needed).
+- Start only after (a) the bump +1B read (about 57.69B) has been taken and any bump weight step is settled, (b) nothing else changes in the window:
+  **one lever at a time**; (c) the user gives the go. Switching on needs a rebuild and a trainer stop/start, which the user confirms.
+- TARGETED bots: GalactusV2 and ChronosV2, in 1v1 and 2v2. CONTROL bots (never in the bank, not in the training mix): Fury, Megabyte, Dice, 1v1 and 2v2.
+  3v3 and Nexto, Ripple, Pulsar2 are reported but are in neither group (Pulsar2 and Ripple are training opponents).
+
+**Pre-window baselines (gauntlet, 56.2-57.22B: 21 kickoff checks = 2,016 games and 10 random-start checks = 960 games per bot and mode; share = wins + half draws).**
+
+| bot, mode | kickoff | random start |
+|---|---|---|
+| Galactus 1v1 / 2v2 | 39.8 / 30.8 | 29.2 / 33.0 |
+| Chronos 1v1 / 2v2 | 34.9 / 53.2 | 37.0 / 54.3 |
+| Fury 1v1 / 2v2 | 74.6 / 68.7 | 53.3 / 63.5 |
+| Megabyte 1v1 / 2v2 | 65.4 / 63.3 | 58.4 / 54.9 |
+| Dice 1v1 / 2v2 | 59.1 / 67.7 | 49.2 / 65.9 |
+
+**Primary measure.** `D = (mean change of the targeted cells) - (mean change of the control cells)`, change = window share minus pre-window share, each cell
+pooled over games, kickoff and random start weighted 2:1 (their check counts). Read at +250M, +500M and +1B; **only the +1B value decides.**
+Binomial noise on D is about 0.8 points (targeted 0.64, controls 0.53); run-to-run drift beyond binomial is unknown, so the thresholds below sit well above it.
+- **HIT:** D >= +2.0 AND the held-out check passes AND no guard breaks.
+- **NULL:** D < +1.0. No benefit: the slice is removed at the window end (weight 0, bank file kept for the record).
+- **INCONCLUSIVE:** +1.0 <= D < +2.0. Keep it ONE more window with a bank refreshed from the current checkpoint, then decide on the two-window D.
+- **HARM:** D <= -2.0 or any guard below. Report at once and ask; never revert alone.
+
+**Held-out check (not memorisation).** At the window end, replay `held_*.txt` (the half of the states the trainer never saw) with `bank_replay` at fuzz scale 1,
+defender role, with the end-of-window checkpoint and the start checkpoint (v1.0.37). Pass = the end checkpoint's concede rate on held-out states is lower by
+at least 5 points, and no more than half of its gain on the build half is missing (a gain on build states only = memorisation, reported as a fail).
+
+**Guards (any one breaking = HARM, read at each read point).**
+1. NOT RETIRED floors: random 43.2 / 44.7 / 40.7, kickoff 51.8 / 47.1 / 46.6 (3v3 included, since it shares the net).
+2. Control cells: mean change no worse than -2.0 (collateral damage), and no single control cell worse than -5.0.
+3. Ball touch ratio >= 90% of base in every mode, and the 1v1 demo rate not below 70% of its pre-window value.
+4. Kickoff first-touch share not down by more than 3 points; the farm-watch alarms (proximity share, parked-far, hover).
+5. No change to terminal conditions or episode length: mean game seconds and the share of NoTouch/timeout endings within 10% of the pre-window.
+6. The drill slice itself: its own goals-against rate (the "Slice DrillBank" panels the trainer already publishes) should FALL over the window. If it is flat the
+   slice is inert (a wrong file path or a dead fallback) and the read is void, not a null.
+
+**Secondary (reported, never decisive).** Attacker side: replay of the bank with us holding the attackers (`role=attack`; v1.0.37 scores 34-40% in 1v1 and
+21-28% in 2v2 from these states) at the window end. Offline head-to-head of the end checkpoint against the start checkpoint (argmax, `head2head`).
+Per-bot cells, 3v3, Nexto, Ripple, Pulsar2, goals per minute (reads nan).
+
+**Revert path.** Delete or empty `drill_bank/bank_*.txt` (hot-reloaded within 30 s, every reset falls back to RandomState, the donor) or set
+`kDrillBankShare` to 0 and rebuild. No state survives a revert.
+
+**Before switch-on, still to do.** A `bank_read.py` that computes D, the cell table, guards 1-5 and the slice panel (criteria above, pre-dated), tested on the pre-window
+rows; the user's sign-off on share, targeted/control bots and start step; a start-step record in `docs/REWARD_CHANGE_LOG.md`-style line here. Confidence that this
+reaches HIT: about 40% (a guess).
 
 ## Not built
 Pulsar2/3v3 recording, x-mirroring (left-right), a read script, the cycle driver script.
