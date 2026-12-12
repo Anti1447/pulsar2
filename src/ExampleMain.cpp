@@ -253,7 +253,7 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 		{ new ZeroSumReward(new DemoReward(), TEAM_SPIRIT), 168.75f }, /* 2026-12-09 user-directed: 112.5 -> 168.75 (+50%; revert: 112.5f; flat DemoReward only, OffensiveDemo untouched); 2026-12-05 user-directed: 75 -> 112.5 (+50%; revert: 75.f); 2026-12-01 user-directed: 50 -> 75 (+50%); 2026-11-27 user-directed: 37.5 -> 50 */
 		// 2026-11-24 (user-directed, from memory of the weights): OffensiveDemo 75, VerifiedShot 25, ConsecutiveAirTouch 60, WallJumpToBall 15 added to the Pulsar3 stack.
 		{ new ZeroSumReward(new OffensiveDemoReward(), TEAM_SPIRIT), 100.f }, /* 2026-11-27 user-directed: 75 -> 100 */
-		{ new ZeroSumReward(new BallProximityPotentialReward(gamma), TEAM_SPIRIT), 4.f },
+		{ new ZeroSumReward(new BallProximityPotentialReward(gamma), TEAM_SPIRIT), 8.f }, /* 2026-12-11 user-directed 6 -> 8 (revert: 6.f, binary before old102); first 4 -> 6 (possession lever, docs/POSSESSION_PROPOSAL_2026-12-11.md; 8 anti-farm tests tests/test_possession_antifarm.cpp): 4 -> 6 (revert: 4.f; binary before: build-uneven/switch/old101) */
 		{ new ZeroSumReward(new GuardedPickupBoostReward(), TEAM_SPIRIT), 15.f }, // 2026-12-03 user-directed: 10 -> 15 (revert: 10.f); 6 -> 8 on 2026-11-27, 8 -> 10 on 2026-11-29 (user-directed)
 		{ new ZeroSumReward(new AerialTouchReward(), TEAM_SPIRIT), 30.f }, /* 2026-11-28 user-directed: 120 -> 90; 2026-11-29: 90 -> 60; 2026-12-01: 60 -> 30 */
 		{ new ZeroSumReward(new AirInterceptPotentialReward(gamma), TEAM_SPIRIT), 50.f }, /* 2026-11-29 user-directed: 75 -> 50 */
@@ -297,7 +297,7 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 		// 2026-12-05 (user-directed, "aim plus 4 s cooldown at weight 5"): pays link 2+ of a chain of productive wavedashes within 0.75 s
 		// (docs/reward_scenarios/WavedashChainReward_2026-12-05.md). Anti-farm: pay x (0.25 + 0.75 x cos to ball), and a new chain pays nothing
 		// within 4 s of the last paid link. Revert: delete this line (and the include), rebuild, restart; old binary build-uneven/switch/old56.
-		{ new ZeroSumReward(new WavedashChainReward(WavedashChainAntiFarm(), WavedashTickProbe::enabled, g_WavedashChainWindowSecs, WavedashChainReward::SpeedScale{ 5.f, 0.15f }), TEAM_SPIRIT), 15.f }, /* window: g_WavedashChainWindowSecs; 2026-12-09 user-directed: 10 -> 20 (revert: 10.f; with the CompletedPass step ~49.76B); 2026-12-08 12:30: 15 -> 10 REVERTED (user-directed, combined read FAILED on 2v2/3v3 random-start); 2026-12-08 08:00: 10 -> 15 (user-directed, queued step 1 after the MatchLike step-2 read; revert 10.f); 2026-12-06 evening: 7.5 -> 10 (user-directed; revert 7.5f); earlier 5 -> 7.5 (revert 5.f) */
+		{ new ZeroSumReward(new WavedashChainReward(WavedashChainAntiFarm(), WavedashTickProbe::enabled, g_WavedashChainWindowSecs, WavedashChainReward::SpeedScale{ 5.f, 0.15f }), TEAM_SPIRIT), 10.f }, /* window: g_WavedashChainWindowSecs; 2026-12-10 21:45: 15 -> 10 (user-directed, productive wavedashes fell 13-25% at 15; revert 15.f); 2026-12-09 user-directed: 10 -> 20 (revert: 10.f; with the CompletedPass step ~49.76B); 2026-12-08 12:30: 15 -> 10 REVERTED (user-directed, combined read FAILED on 2v2/3v3 random-start); 2026-12-08 08:00: 10 -> 15 (user-directed, queued step 1 after the MatchLike step-2 read; revert 10.f); 2026-12-06 evening: 7.5 -> 10 (user-directed; revert 7.5f); earlier 5 -> 7.5 (revert 5.f) */
 		// UnifiedAirDribble (new 2026-12-09, user-directed; audit docs/reward_scenarios/UnifiedAirDribble_2026-12-08.md, tests 12/12 + 5/5): pays a roof-touch air dribble toward goal; wheel-side touches pay x2 opening a run, x3 inside one (cfg). ZeroSum, weight 4, no stepScale (pays per touch). Revert: delete these lines; binary backup build-uneven/switch/old85.
 		{ new ZeroSumReward(new UnifiedAirDribbleReward([]{ UnifiedAirDribbleReward::Config c; c.wheelOpenMul = 2.f; c.wheelTouchMul = 3.f; c.resetMul = 2.f; return c; }()), TEAM_SPIRIT), 5.f }, // 2026-12-09 user-directed: UnifiedAirDribble 4 -> 5 (revert: 4.f). 2026-12-10 user-directed: only REAL flip resets pay double (resetMul 2; revert: remove it)
 		{ new GoalReward(-0.85f), 150 }
@@ -310,8 +310,8 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 		rewards.push_back({ g_Pulsar3OldWavedash ? static_cast<Reward*>(new WavedashReward()) : static_cast<Reward*>(new WavedashGainReward(WavedashTickProbe::enabled)), g_Pulsar3WavedashWeight });
 	if (g_Pulsar3FlipChain) {
 		// The two shaping terms convert their per-step amounts with the step time themselves: no stepScale.
-		rewards.push_back({ new ZeroSumReward(new FlipResetSetupReward(true), TEAM_SPIRIT), 15.f });
-		rewards.push_back({ new ZeroSumReward(new FlipResetApproachReward(true), TEAM_SPIRIT), 30.f });
+		rewards.push_back({ new ZeroSumReward(new FlipResetSetupReward(true), TEAM_SPIRIT), 45.f });
+		rewards.push_back({ new ZeroSumReward(new FlipResetApproachReward(true), TEAM_SPIRIT), 90.f });
 		rewards.push_back({ new ZeroSumReward(new FlipResetQualityReward(), TEAM_SPIRIT), 60.f });
 		rewards.push_back({ new ZeroSumReward(new GoalwardAirTouchReward(), TEAM_SPIRIT), 30.f });
 	}
@@ -855,7 +855,7 @@ static EnvCreateResult MakeEnv(int playersPerTeam, bool practiceArena, int orang
 	// (3v3 worst), and the 0.20 -> 0.25 raise missed its own prediction (LESSONS_SIM P9.A1). Revert: kickoffShare 0.25f, randomExtra 0.f.
 	const float kickoffShare = g_Pulsar3 ? 0.20f : 0.20f;
 	const float randomExtra = g_Pulsar3 ? 0.05f : 0.f;
-	const float wallShare = (g_Pulsar3 && g_Pulsar3FlipChain) ? 0.075f : 0.f;
+	const float wallShare = (g_Pulsar3 && g_Pulsar3FlipChain) ? 0.10f : 0.f; // 2026-12-10 user-directed: 0.075 -> 0.10 (from AirDrill; revert 0.075f)
 	const float resetReadyShare = (g_Pulsar3 && g_Pulsar3FlipChain) ? 0.05f : 0.f;
 	const float otherShare = (1.f - kickoffShare - randomExtra) / 4.f;
 	const float airDrillShare = otherShare - wallShare - resetReadyShare; // pays for the two slices above
@@ -902,7 +902,8 @@ static EnvCreateResult MakeEnv(int playersPerTeam, bool practiceArena, int orang
 		// under-represented in training rows vs match time (1.1/0.43/0.35% vs 9.2/3.2/2.3% in 1v1/2v2/3v3) and the 1v1 gauntlet reads 0/96
 		// first touches. Of ALL resets now: wall 6%, flip-reset-ready 7%, air-carry 7%. Shared by main and --gco.
 		// Revert: AirPlay 0.30, Kickoff 0.10.
-		{ new AirPlayState(), otherShare },
+		// 2026-12-10 (user-directed): with the flip chain on, resetFrac 0.5 -> 0.8 (more flip-reset-ready, fewer air carries). Revert: new AirPlayState().
+		{ new AirPlayState(900, (g_Pulsar3 && g_Pulsar3FlipChain) ? 0.8f : 0.5f), otherShare },
 		{ new KickoffState(), kickoffShare },
 		// Sole source of chaotic/defensive/air-recovery states (bounds widened to corners/goal lines)
 		// 2026-11-13 (user-directed): DemoLaneState removed from the mix (header/test kept); its 0.10 went to RandomState 0.10 -> 0.20. BallNearCar stays 0.20.
