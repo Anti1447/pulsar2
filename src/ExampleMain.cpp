@@ -1588,6 +1588,26 @@ void StepCallback(Learner* learner, const std::vector<GameState>& states, Report
 			for (const Player& other : state.players) (other.team == Team::BLUE ? blue : orange)++;
 			const std::string mode = std::string("Player ") + (blue != orange ? std::string("Uneven") : std::to_string(blue) + "v" + std::to_string(blue)) + "/";
 			const float perMin = 60.f / state.deltaTime;
+			// 2026-12-12 (user-requested, MEASUREMENT ONLY): enemy-bump telemetry for BumpImpulseReward, by mode. A private instance of the reward
+			// (same constants, own per-pair cooldown) is stepped on every sampled arena step and evaluated for each bumper, so these read what the
+			// live reward pays without touching it. Enemy Bumps per Min = enemy non-demo bump events per player-minute (the bumper's view).
+			// Over the bump events only: Mean Reward = pays after the pair cooldown (before the weight, includes the x2 air bonus), Mean Impulse =
+			// victim speed change in uu/s, Paid Share = fraction that paid more than 0 (the rest were under the floor or on cooldown),
+			// Airborne Low Share = fraction where the victim was off the ground and below 900 uu (the pre-registered farm line is 40%).
+			static std::vector<BumpImpulseReward> bumpMem;
+			if (bumpMem.size() != states.size()) bumpMem.assign(states.size(), BumpImpulseReward());
+			if (!state.prev) bumpMem[stateIdx].Reset(state);
+			bumpMem[stateIdx].PreStep(state);
+			for (const Player& player : state.players) {
+				const BumpImpulseReward::Sample bs = bumpMem[stateIdx].Evaluate(player, state, true);
+				report.AddAvg(mode + "Enemy Bumps per Min", bs.valid ? perMin : 0.f);
+				if (bs.valid) {
+					report.AddAvg(mode + "Bump Mean Reward", bs.pays);
+					report.AddAvg(mode + "Bump Mean Impulse", bs.impulse);
+					report.AddAvg(mode + "Bump Paid Share", bs.pays > 0.f);
+					report.AddAvg(mode + "Bump Airborne Low Share", bs.airMult > 1.f);
+				}
+			}
 			for (const Player& player : state.players) {
 				const auto dash = dashMem[stateIdx].Get(player.carId);
 				report.AddAvg(mode + "Wavedashes per Min", dash.landed ? perMin : 0.f);
