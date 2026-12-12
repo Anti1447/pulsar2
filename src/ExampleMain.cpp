@@ -28,6 +28,7 @@
 #include <RLGymCPP/Rewards/SupportingPlayerBoostMaintenanceReward.h>
 #include <RLGymCPP/Rewards/BoostStealReward.h>
 #include <RLGymCPP/Rewards/Events/TeammateBumpPenalty.h>
+#include <RLGymCPP/Rewards/Events/BumpImpulseReward.h>
 #include <RLGymCPP/Rewards/GoalSpeedReward.h>
 #include <RLGymCPP/Rewards/TouchBallToGoalAccelReward.h>
 #include <RLGymCPP/Rewards/RotationRewards.h>
@@ -284,6 +285,10 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 		// STAGED, apply at about 49.77B (user 2026-12-09, option A; docs/reward_scenarios/PassingRewards_2026-12-09.md): uncomment, rebuild, restart. Team modes only.
 		{ new ZeroSumReward(new CompletedPassReward(), TEAM_SPIRIT), 10.f },
 		{ new TeammateBumpPenalty(), 15.f }, // 2026-12-09 user-directed: 10 -> 15 (+50%; revert: 10.f)
+		// STAGED 2026-12-11 (user-directed, NOT live): enemy non-demo bump paid by the speed change it gives the opponent, x2 when the victim is airborne and
+		// below 900 uu (recovering, not on the ground). Per-pair cooldown 3 s, ZeroSum. Docs: docs/reward_scenarios/BumpImpulseReward_2026-12-11.md, tests/test_bump_impulse.cpp 16/16.
+		// To apply: uncomment, rebuild, restart (one lever at a time: after the possession read). Revert: comment out.
+		// { new ZeroSumReward(new BumpImpulseReward(), TEAM_SPIRIT), 5.f },
 		// Pinch rewards (new 2026-12-06, user-directed): ground x10, wall x15, ZeroSum. Net 1.0 / opponent side 0.25 x speed (2500 uu/s = 1.0) + goal bonus 4 x speed. Docs: docs/reward_scenarios/PinchReward_2026-12-06.md. Revert: delete the two lines.
 		{ new ZeroSumReward(new GroundPinchReward(), TEAM_SPIRIT), 10.f },
 		// 2026-12-09 14:3x (user-directed): WallPinch 22.5 REVERTED to 15 after 3 of 5 read checks (pinch rate -10% 1v1 / -6% 2v2 under the higher weight, 1v1 kickoff slipping). 22.5 binary: build-uneven/switch/old85.

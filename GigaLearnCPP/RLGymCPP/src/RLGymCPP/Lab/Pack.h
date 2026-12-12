@@ -155,6 +155,7 @@ namespace Lab {
 			{ "TeamPressureReward", "Rewards/Match/TeamPressureReward.h" },
 			{ "BallProximityPotentialReward", "Rewards/PlayerBall/BallProximityPotentialReward.h" },
 			{ "OpposedSaveReward", "Rewards/BallGoal/OpposedSaveReward.h" },
+			{ "BumpImpulseReward", "Rewards/Events/BumpImpulseReward.h" },
 		};
 		return m;
 	}

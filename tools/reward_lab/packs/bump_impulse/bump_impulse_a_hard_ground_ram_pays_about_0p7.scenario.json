@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "name": "bump_impulse_a_hard_ground_ram_pays_about_0p7",
+  "description": "1v1, real engine, tick_skip 8: blue drives at 1900 uu/s (no boost, under the 2200 supersonic line: a bump, not a demo) into a stationary orange car 3000 uu away. Derived BEFORE running from the engine probe (tests/test_bump_impulse_engine.cpp: ground @ tick_skip 8, 1900 uu/s -> impulse 2152): value = (2152 - 1100) / 1500 = 0.70. Weighted at 5 and ZeroSum 0.3 the victim is charged the matching amount.",
+  "tags": [
+    "bump",
+    "golden",
+    "1v1"
+  ],
+  "steps": 70,
+  "cars": [
+    {
+      "team": "blue",
+      "pos": [
+        -3000,
+        0,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 0
+      },
+      "boost": 0,
+      "vel": [
+        1900,
+        0,
+        0
+      ]
+    },
+    {
+      "team": "orange",
+      "pos": [
+        0,
+        0,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 180
+      },
+      "boost": 0
+    }
+  ],
+  "ball": {
+    "pos": [
+      -3500,
+      3000,
+      93
+    ]
+  },
+  "actions": [
+    {
+      "car": 0,
+      "from": 0,
+      "action": {
+        "throttle": 1,
+        "boost": 0
+      }
+    }
+  ],
+  "rewards": [
+    {
+      "name": "BumpImpulseReward",
+      "weight": 5,
+      "zero_sum": 0.3
+    }
+  ],
+  "expect": [
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "raw",
+      "car": 0,
+      "steps": [
+        1,
+        70
+      ],
+      "min": 0.62,
+      "max": 0.8,
+      "intent": "a hard ram reads about 0.70 of full (probe 2152 uu/s)"
+    },
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "raw",
+      "car": 1,
+      "steps": [
+        1,
+        70
+      ],
+      "min": -1e-09,
+      "max": 1e-09,
+      "intent": "the victim's own raw reward is zero"
+    },
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "wrapped",
+      "car": 1,
+      "steps": [
+        1,
+        70
+      ],
+      "min": -0.8,
+      "max": -0.3,
+      "intent": "through ZeroSum the victim is charged (1v1: minus the bumper's value, about -0.7)"
+    }
+  ]
+}

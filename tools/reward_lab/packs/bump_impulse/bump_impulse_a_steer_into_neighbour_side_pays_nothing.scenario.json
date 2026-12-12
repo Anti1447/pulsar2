@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "name": "bump_impulse_a_steer_into_neighbour_side_pays_nothing",
+  "description": "Same side-by-side drive as the touching scenario (both 800 uu/s, full throttle, same heading), but blue now holds full steer toward orange (steer +1 turns toward +y here; steer -1 turns away and was checked too) while orange drives straight. Blue's first contact leans on orange: in the trace orange gains only about 33 uu/s sideways on the first step and then travels with blue (their sideways speeds stay within about 30 uu/s of each other), so the victim speed change is nowhere near the 1100 uu/s floor and the reward reads 0 for both cars. Predicted 0 because the sideways closing speed of a steer at this speed is tens of uu/s, not hundreds; verified in the trace. A much harder version (blue at 2000 uu/s boosting into orange from 600 uu behind, which is a rear-quarter hit, not a side hit) did pay: 0.09 raw, with orange's forward speed jumping from about 940 to 2240 uu/s. That probe is not saved as a scenario.",
+  "tags": [
+    "bump",
+    "golden",
+    "1v1",
+    "side_by_side"
+  ],
+  "steps": 40,
+  "cars": [
+    {
+      "team": "blue",
+      "pos": [
+        -200,
+        0,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 0
+      },
+      "boost": 0,
+      "vel": [
+        800,
+        0,
+        0
+      ]
+    },
+    {
+      "team": "orange",
+      "pos": [
+        -200,
+        87,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 0
+      },
+      "boost": 0,
+      "vel": [
+        800,
+        0,
+        0
+      ]
+    }
+  ],
+  "ball": {
+    "pos": [
+      -3500,
+      3000,
+      93
+    ]
+  },
+  "actions": [
+    {
+      "car": 0,
+      "from": 0,
+      "action": {
+        "throttle": 1,
+        "boost": 0,
+        "steer": 1
+      }
+    },
+    {
+      "car": 1,
+      "from": 0,
+      "action": {
+        "throttle": 1,
+        "boost": 0
+      }
+    }
+  ],
+  "rewards": [
+    {
+      "name": "BumpImpulseReward",
+      "weight": 5,
+      "zero_sum": 0.3
+    }
+  ],
+  "expect": [
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "raw",
+      "car": 0,
+      "steps": [
+        1,
+        40
+      ],
+      "min": -1e-09,
+      "max": 1e-09,
+      "intent": "steering gently into a neighbour's side while driving beside it is a lean, not a ram: blue is paid nothing"
+    },
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "raw",
+      "car": 1,
+      "steps": [
+        1,
+        40
+      ],
+      "min": -1e-09,
+      "max": 1e-09,
+      "intent": "orange, being leaned on, is paid nothing either"
+    }
+  ]
+}

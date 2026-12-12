@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "name": "bump_impulse_a_side_by_side_touching_pays_nothing",
+  "description": "Two cars drive in parallel, same heading (+x), same speed (800 uu/s, both full throttle so they keep driving), with their sides in contact (centres 83 uu apart in y; a car is about 84 uu wide, so the sides overlap by about 1 uu). Their relative velocity is zero, so there is no ram: the contact only separates them a little. Expected from the reward's own rule: the victim speed change is nowhere near the 1100 uu/s floor, so BumpImpulseReward reads 0 for both cars (the ground-ram probe gave about 1100 + 0.55 x ram speed only when the cars close on each other). Predicted 0 before the run. Verified from the trace that they really touch: on the first step the contact pushes them apart to 86.7 uu centre to centre (about 1.9 uu each) and they then run side by side at the same speed with no sideways velocity.",
+  "tags": [
+    "bump",
+    "golden",
+    "1v1",
+    "side_by_side"
+  ],
+  "steps": 40,
+  "cars": [
+    {
+      "team": "blue",
+      "pos": [
+        -200,
+        0,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 0
+      },
+      "boost": 0,
+      "vel": [
+        800,
+        0,
+        0
+      ]
+    },
+    {
+      "team": "orange",
+      "pos": [
+        -200,
+        83,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 0
+      },
+      "boost": 0,
+      "vel": [
+        800,
+        0,
+        0
+      ]
+    }
+  ],
+  "ball": {
+    "pos": [
+      -3500,
+      3000,
+      93
+    ]
+  },
+  "actions": [
+    {
+      "car": 0,
+      "from": 0,
+      "action": {
+        "throttle": 1,
+        "boost": 0
+      }
+    },
+    {
+      "car": 1,
+      "from": 0,
+      "action": {
+        "throttle": 1,
+        "boost": 0
+      }
+    }
+  ],
+  "rewards": [
+    {
+      "name": "BumpImpulseReward",
+      "weight": 5,
+      "zero_sum": 0.3
+    }
+  ],
+  "expect": [
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "raw",
+      "car": 0,
+      "steps": [
+        1,
+        40
+      ],
+      "min": -1e-09,
+      "max": 1e-09,
+      "intent": "driving side by side with sides touching is not a ram: blue is paid nothing"
+    },
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "raw",
+      "car": 1,
+      "steps": [
+        1,
+        40
+      ],
+      "min": -1e-09,
+      "max": 1e-09,
+      "intent": "the same holds for orange: the contact is symmetric, so neither car is paid"
+    }
+  ]
+}

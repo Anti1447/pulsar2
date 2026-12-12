@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "name": "bump_impulse_a_supersonic_demo_pays_nothing_here_and_demoreward_pays",
+  "description": "Blue rams orange at supersonic speed (2300 uu/s boosting), which demolishes it. BumpImpulseReward must skip a demo step (DemoReward pays it): raw 0 for the bumper. DemoReward shown beside it as the contrast.",
+  "tags": [
+    "bump",
+    "demo",
+    "gate",
+    "1v1"
+  ],
+  "steps": 70,
+  "cars": [
+    {
+      "team": "blue",
+      "pos": [
+        -3000,
+        0,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 0
+      },
+      "boost": 100,
+      "vel": [
+        2300,
+        0,
+        0
+      ]
+    },
+    {
+      "team": "orange",
+      "pos": [
+        0,
+        0,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 180
+      },
+      "boost": 0
+    }
+  ],
+  "ball": {
+    "pos": [
+      -3500,
+      3000,
+      93
+    ]
+  },
+  "actions": [
+    {
+      "car": 0,
+      "from": 0,
+      "action": {
+        "throttle": 1,
+        "boost": 1
+      }
+    }
+  ],
+  "rewards": [
+    {
+      "name": "BumpImpulseReward",
+      "weight": 5,
+      "zero_sum": 0.3
+    },
+    {
+      "name": "DemoReward",
+      "weight": 37.5,
+      "zero_sum": 0.3
+    }
+  ],
+  "expect": [
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "raw",
+      "car": 0,
+      "steps": [
+        1,
+        70
+      ],
+      "min": -1e-09,
+      "max": 1e-09,
+      "intent": "a demo is not a bump for this reward"
+    },
+    {
+      "kind": "reward_sum",
+      "reward": "DemoReward",
+      "of": "raw",
+      "car": 0,
+      "steps": [
+        1,
+        70
+      ],
+      "min": 0.99,
+      "max": 1.01,
+      "intent": "DemoReward does pay the demo (contrast)"
+    }
+  ]
+}

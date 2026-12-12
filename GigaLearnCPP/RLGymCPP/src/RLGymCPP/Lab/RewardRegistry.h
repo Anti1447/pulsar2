@@ -14,6 +14,7 @@
 #include "../Rewards/ZeroSumReward.h"
 #include "../Rewards/KickoffOutcomeReward.h"
 #include "../Rewards/MultiAirTouchReward.h"
+#include "../Rewards/Events/BumpImpulseReward.h"
 #include <functional>
 #include <map>
 
@@ -43,6 +44,7 @@ namespace Lab {
 			{ "TeamPressureReward", [](const RewardSpec&) -> Reward* { return new TeamPressureReward(); } },
 			{ "BallProximityPotentialReward", [](const RewardSpec& s) -> Reward* { return new BallProximityPotentialReward(s.gamma); } },
 			{ "OpposedSaveReward",         [](const RewardSpec&) -> Reward* { return new OpposedSaveReward(); } },
+			{ "BumpImpulseReward",         [](const RewardSpec&) -> Reward* { return new BumpImpulseReward(); } },
 		};
 		return reg;
 	}
