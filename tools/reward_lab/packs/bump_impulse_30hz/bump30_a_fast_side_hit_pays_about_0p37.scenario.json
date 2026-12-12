@@ -1,0 +1,110 @@
+{
+  "schema": 1,
+  "name": "bump30_a_fast_side_hit_pays_about_0p37",
+  "description": "30 Hz copy (tick_skip 4, the trainer's real decision rate; steps and action starts doubled) of the tick_skip 8 scenario of the same name. ORIGINAL: A clean side hit. Orange drives along +x (starts 800 uu/s, full throttle, about 1050 uu/s at contact). Blue starts 900 uu to its side facing +y at 1900 uu/s, coasting, and hits orange's flank near the middle of the car at the end of step 6 (blue reaches (2,-94) at step 7; orange centre x is about 10 at contact). Orange's velocity changes from about (1056, 0) to (978, 1767) in that step, so the victim speed change is about 1770 uu/s. The reward subtracts the free acceleration 1700 x 8/120 = 113 and scales: (1770 - 113 - 1100) / (2600 - 1100) = 0.37, and the run reads 0.3704. Worked out from the trace after the run; two earlier timings are the reason it is set up this way: blue at 1400 uu/s into orange's rear half moved orange only 980 uu/s sideways and paid 0 (under the 1100 floor), and the same 1900 uu/s hit landed further back on orange's body paid 0.19 (orange sideways 1493). So the same blue speed pays between 0 and 0.37 depending on where on the car it lands. Orange (the victim) is paid nothing raw; ZeroSum then shows it as the negative of blue's, per car.",
+  "tags": [
+    "1v1",
+    "30hz",
+    "bump",
+    "golden",
+    "side_by_side"
+  ],
+  "steps": 80,
+  "cars": [
+    {
+      "team": "blue",
+      "pos": [
+        0,
+        -900,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 90
+      },
+      "boost": 0,
+      "vel": [
+        0,
+        1900,
+        0
+      ]
+    },
+    {
+      "team": "orange",
+      "pos": [
+        -400,
+        0,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 0
+      },
+      "boost": 0,
+      "vel": [
+        800,
+        0,
+        0
+      ]
+    }
+  ],
+  "ball": {
+    "pos": [
+      -3500,
+      3000,
+      93
+    ]
+  },
+  "actions": [
+    {
+      "car": 0,
+      "from": 0,
+      "action": {
+        "throttle": 0,
+        "boost": 0
+      }
+    },
+    {
+      "car": 1,
+      "from": 0,
+      "action": {
+        "throttle": 1,
+        "boost": 0
+      }
+    }
+  ],
+  "rewards": [
+    {
+      "name": "BumpImpulseReward",
+      "weight": 5,
+      "zero_sum": 0.3
+    }
+  ],
+  "expect": [
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "raw",
+      "car": 0,
+      "steps": [
+        1,
+        80
+      ],
+      "min": 0.3,
+      "max": 0.45,
+      "intent": "a fast hit square into the side of a driving car pays the bumper about a third of the cap"
+    },
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "raw",
+      "car": 1,
+      "steps": [
+        1,
+        80
+      ],
+      "min": -1e-09,
+      "max": 1e-09,
+      "intent": "the car that is hit is paid nothing raw (the ZeroSum wrapper shows the loss as the negative of blue's)"
+    }
+  ],
+  "tick_skip": 4
+}

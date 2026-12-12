@@ -29,7 +29,7 @@ namespace RLGC {
 	// Not a potential: one-shot per hit, so it can be gated; never negative for the bumper.
 	class BumpImpulseReward : public Reward {
 	public:
-		static constexpr float MIN_IMPULSE = 1100.f;     // uu/s: the engine's floor (measured: a 300 uu/s ram already reads ~1200, so a bump below 1100 does not occur)
+		static constexpr float MIN_IMPULSE = 1150.f;     // uu/s: the engine floor (measured: a 300 uu/s ram already reads ~1210 at 30 Hz, 1134 at 15 Hz); 1100 -> 1150 on 2026-12-12 (user) so a gentle tap at 30 Hz pays 0
 		static constexpr float FULL_IMPULSE = 2600.f;    // uu/s: pays full. Measured on RocketSim (tests/test_bump_impulse_engine.cpp): impulse ~ 1100 + 0.55 x ram speed
 		static constexpr float FREE_ACCEL = 1700.f;      // uu/s^2: throttle (1600) / boost (991) allowance subtracted as dt x this
 		static constexpr float AIR_MULT = 2.0f;

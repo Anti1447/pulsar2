@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "name": "bump30_a_car_about_to_land_pays_double",
+  "description": "30 Hz copy (tick_skip 4, the trainer's real decision rate; steps and action starts doubled) of the tick_skip 8 scenario of the same name. ORIGINAL: Same ram, but the orange car is held 45 uu above the floor, wheels off the ground (airborne, under 900 uu), and the blue car starts 300 uu away so it arrives before the victim lands. A recovering car being hit pays x2: expected about 2 x 0.70 = 1.4 (probe: air@8 1900 uu/s -> 2164, value 0.71).",
+  "tags": [
+    "1v1",
+    "30hz",
+    "airborne",
+    "bump"
+  ],
+  "steps": 140,
+  "cars": [
+    {
+      "team": "blue",
+      "pos": [
+        -300,
+        0,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 0
+      },
+      "boost": 0,
+      "vel": [
+        1900,
+        0,
+        0
+      ]
+    },
+    {
+      "team": "orange",
+      "pos": [
+        0,
+        0,
+        45
+      ],
+      "angle_deg": {
+        "yaw": 180
+      },
+      "boost": 0
+    }
+  ],
+  "ball": {
+    "pos": [
+      -3500,
+      3000,
+      93
+    ]
+  },
+  "actions": [
+    {
+      "car": 0,
+      "from": 0,
+      "action": {
+        "throttle": 1,
+        "boost": 0
+      }
+    }
+  ],
+  "rewards": [
+    {
+      "name": "BumpImpulseReward",
+      "weight": 5,
+      "zero_sum": 0.3
+    }
+  ],
+  "expect": [
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "raw",
+      "car": 0,
+      "steps": [
+        1,
+        140
+      ],
+      "min": 1.3,
+      "max": 1.6,
+      "intent": "airborne low victim: twice the ground value"
+    },
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "wrapped",
+      "car": 1,
+      "steps": [
+        1,
+        140
+      ],
+      "min": -1.6,
+      "max": -0.6,
+      "intent": "the victim is charged through ZeroSum"
+    }
+  ],
+  "tick_skip": 4
+}

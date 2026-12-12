@@ -55,16 +55,16 @@ namespace {
 	}
 }
 
-// Easy: a hard ground hit pays; a brush pays nothing. impulse = 1800 - 1700 x dt (56.7) = 1743.3, value = (1743.3 - 1100) / 1500 = 0.4289
+// Easy: a hard ground hit pays; a brush pays nothing. impulse = 1800 - 1700 x dt (56.7) = 1743.3, value = (1743.3 - 1150) / 1450 = 0.4092
 TEST(BumpImpulse_ground_hit_pays_the_scaled_impulse) {
-	CHECK_NEAR(OneHit({ 0, 0, 0 }, { 1800, 0, 0 }, true, true), 0.4289f, 0.002f);
+	CHECK_NEAR(OneHit({ 0, 0, 0 }, { 1800, 0, 0 }, true, true), 0.4092f, 0.002f);
 }
 TEST(BumpImpulse_full_and_over_full_pay_exactly_one_on_the_ground) {
 	CHECK_NEAR(OneHit({ 0, 0, 0 }, { 3000, 0, 0 }, true, true), 1.0f, 1e-5f);
 	CHECK_NEAR(OneHit({ 0, 0, 0 }, { 0, 6000, 0 }, true, true), 1.0f, 1e-5f);
 }
 TEST(BumpImpulse_a_brush_or_the_free_acceleration_alone_pays_nothing) {
-	CHECK_NEAR(OneHit({ 0, 0, 0 }, { 1100, 0, 0 }, true, true), 0.f, 1e-6f);   // 1100 - 56.7 = 1043 < 1100
+	CHECK_NEAR(OneHit({ 0, 0, 0 }, { 1100, 0, 0 }, true, true), 0.f, 1e-6f);   // 1100 - 56.7 = 1043 < 1150
 	CHECK_NEAR(OneHit({ 0, 0, 0 }, { 50, 0, 0 }, true, true), 0.f, 1e-6f);    // throttle alone
 }
 

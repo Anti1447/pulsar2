@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "name": "bump30_a_gentle_coasting_contact_pays_nothing",
+  "description": "30 Hz copy (tick_skip 4, the trainer's real decision rate; steps and action starts doubled) of the tick_skip 8 scenario of the same name. ORIGINAL: A gentle contact: blue starts 300 uu away at 500 uu/s with NO throttle and coasts to roughly 200 uu/s at contact. The engine probe (tests/test_bump_impulse_engine.cpp, tick_skip 8) gives impulse 1134 at 300 uu/s and falls by about 0.55 uu/s per uu/s of speed, so at ~200 uu/s it is about 1080, under the 1100 floor: value 0. (Predicted from the probe before the run; the run first read 0 and I then checked the reasoning rather than only the number. Two earlier tries are recorded in the report: full throttle reached ~1100 uu/s and read 0.27.)",
+  "tags": [
+    "1v1",
+    "30hz",
+    "bump",
+    "golden"
+  ],
+  "steps": 100,
+  "cars": [
+    {
+      "team": "blue",
+      "pos": [
+        -300,
+        0,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 0
+      },
+      "boost": 0,
+      "vel": [
+        500,
+        0,
+        0
+      ]
+    },
+    {
+      "team": "orange",
+      "pos": [
+        0,
+        0,
+        17
+      ],
+      "angle_deg": {
+        "yaw": 180
+      },
+      "boost": 0
+    }
+  ],
+  "ball": {
+    "pos": [
+      -3500,
+      3000,
+      93
+    ]
+  },
+  "actions": [
+    {
+      "car": 0,
+      "from": 0,
+      "action": {
+        "throttle": 0,
+        "boost": 0
+      }
+    }
+  ],
+  "rewards": [
+    {
+      "name": "BumpImpulseReward",
+      "weight": 5,
+      "zero_sum": 0.3
+    }
+  ],
+  "expect": [
+    {
+      "kind": "reward_sum",
+      "reward": "BumpImpulseReward",
+      "of": "raw",
+      "car": 0,
+      "steps": [
+        1,
+        100
+      ],
+      "min": -1e-09,
+      "max": 1e-09,
+      "intent": "a gentle touch at about 200 uu/s is below the floor and pays nothing"
+    }
+  ],
+  "tick_skip": 4
+}

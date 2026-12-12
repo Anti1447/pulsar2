@@ -287,8 +287,10 @@ std::vector<WeightedReward> BuildRewardsPulsar3(float gamma, float stepScale) {
 		{ new TeammateBumpPenalty(), 15.f }, // 2026-12-09 user-directed: 10 -> 15 (+50%; revert: 10.f)
 		// STAGED 2026-12-11 (user-directed, NOT live): enemy non-demo bump paid by the speed change it gives the opponent, x2 when the victim is airborne and
 		// below 900 uu (recovering, not on the ground). Per-pair cooldown 3 s, ZeroSum. Docs: docs/reward_scenarios/BumpImpulseReward_2026-12-11.md, tests/test_bump_impulse.cpp 16/16.
-		// To apply: uncomment, rebuild, restart (one lever at a time: after the possession read). Revert: comment out.
-		// { new ZeroSumReward(new BumpImpulseReward(), TEAM_SPIRIT), 5.f },
+		// To apply: uncomment, rebuild, restart (one lever at a time; the possession read is closed, the opponent-mix read is open). Revert: comment out.
+		// 2026-12-12 (user): staged weight 5 -> 25. Floor 1150, checked at 30 Hz on the real engine (Lab 14/14). Offline estimate: weight about 50 makes its Reward Share half of
+		// DemoReward's (good to a factor of two), so 25 is the first step; read Reward Share % for it after about 100M steps, then step toward 50. See docs/reward_scenarios/BumpImpulseReward_2026-12-12_30Hz.md.
+		// { new ZeroSumReward(new BumpImpulseReward(), TEAM_SPIRIT), 25.f },
 		// Pinch rewards (new 2026-12-06, user-directed): ground x10, wall x15, ZeroSum. Net 1.0 / opponent side 0.25 x speed (2500 uu/s = 1.0) + goal bonus 4 x speed. Docs: docs/reward_scenarios/PinchReward_2026-12-06.md. Revert: delete the two lines.
 		{ new ZeroSumReward(new GroundPinchReward(), TEAM_SPIRIT), 10.f },
 		// 2026-12-09 14:3x (user-directed): WallPinch 22.5 REVERTED to 15 after 3 of 5 read checks (pinch rate -10% 1v1 / -6% 2v2 under the higher weight, 1v1 kickoff slipping). 22.5 binary: build-uneven/switch/old85.
