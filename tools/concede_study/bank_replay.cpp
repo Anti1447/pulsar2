@@ -1,7 +1,8 @@
 // Offline drill-bank checker. Restores banked states (written by concede.cpp's bank file: the full state 2/3/4 s before a conceded
 // goal) in a fresh arena, optionally FUZZED, and plays our checkpoint (argmax) against the bot that scored, for up to 12 s.
 // Prints one result row per replay so a script can: filter unwinnable states, size the fuzz, and split build / held-out states.
-// usage: bank_replay <our ckpt dir> <bank.txt> <galactus|chronos> <team size> <out.csv> [scales=0,1,2,3] [reps=2] [sec=0 (0 = all)] [maxFrames=0 (0 = all)]
+// usage: bank_replay <our ckpt dir> <bank.txt> <galactus|chronos> <team size> <out.csv> [scales=0,1,2,3] [reps=2] [sec=0 (0 = all)] [maxFrames=0 (0 = all)] [role=defend|attack]
+// role=attack: the banked state is mirrored so WE hold the ATTACKERS (the side that scored in the recorded game); result S = we score.
 // Fuzz at scale s (per state, per replay; every value uniform +-): car/ball xy +-40 s uu, z +-20 s uu (airborne cars and the ball only),
 // velocity +-50 s uu/s, angular velocity +-0.2 s rad/s, orientation noise 0.03 s on the basis vectors (about 1.7 deg per s; grounded cars
 // only yaw), boost +-4 s. The frame is mirrored so WE defend -y; we play BLUE here (alternateSides off).
@@ -29,6 +30,7 @@ struct Job { int frame; float scale; int rep; };
 static std::vector<BankFrame> g_frames;   // loaded with the TRAINER's own BankIO::Load, replayed with its own BankIO::Apply (same code path)
 static std::vector<Job> g_jobs;     // per arena of the current batch
 static int s_team = 1;
+static bool s_attack = false;
 
 static std::vector<std::string> Split(const std::string& s) { return BankIO::Split(s); }
 
@@ -39,7 +41,7 @@ public:
 	void ResetArena(Arena* arena) override {
 		const Job& job = g_jobs[arenaIdx];
 		std::mt19937 rng((uint32_t)(job.frame * 7919 + job.rep * 104729 + (int)(job.scale * 100) * 31 + 17));
-		BankIO::Apply(arena, g_frames[job.frame], job.scale, false, rng);   // false: no mirror, we stay the BLUE defenders
+		BankIO::Apply(arena, g_frames[job.frame], job.scale, s_attack, rng);   // mirror when attacking: the defenders become ORANGE, we (BLUE) hold the attackers
 	}
 };
 
@@ -50,6 +52,7 @@ int main(int argc, char** argv) {
 	std::vector<float> scales;
 	{ auto t = Split(argc > 6 ? argv[6] : "0,1,2,3"); for (auto& x : t) scales.push_back((float)std::atof(x.c_str())); }
 	const int reps = argc > 7 ? std::atoi(argv[7]) : 2, secFilter = argc > 8 ? std::atoi(argv[8]) : 0, maxFrames = argc > 9 ? std::atoi(argv[9]) : 0;
+	s_attack = argc > 10 && std::string(argv[10]) == "attack";
 	torch::set_num_threads(2);
 	RocketSim::Init("build/collision_meshes");
 	g_frames = BankIO::Load(bank);
